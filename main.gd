@@ -21,7 +21,7 @@ const ROWS := [
 	"..bgggggggfggggppwwppwpb",
 	".bgggggffgggggppwppwpwpb.",
 	"..ffgfggfggggpwppwppppwb",
-	".gfggggggggggppwwppbggbb.",
+	".gfggggggggggppwwppbppbb.",
 	"gfggggggbgglgpwppbb.ggbc",
 	"aaggbaAllvlllvvllbccCccc.",
 	"aAaaaAvlvllvllvlvllccCcc",
@@ -43,13 +43,60 @@ const BRIDGE := 51
 const VIOLET_RIDGE := [280,281,282,283,285,286,310,334,358,378]
 const CROW_RIDGE := [416,428,427,426,425,424,423,422,421]
 const SAPPHIRE_RIDGE := [293,294,295,296,297,274,275,494,276,277,279]
-const PRAIRIE_LAKES := [141,142,143,159,160,180,181,216,217,222,223,240,246,270]
+const PRAIRIE_LAKES := [141,142,143,159,160,180,181,202,212,213,214,215,216,217,222,223,240,246,270]
 const SAPPHIRE_CHANNEL := [320,344,364,365,366,367,368,518]
 const CHANNEL_BRIDGE := 389
 const SLIME_RIVER := [379,380,381,382,362,363]
 const SLIME_BRIDGE := 382
 const IRON_FENCE := [287,288,289,291,292]
 const IRON_GATE := 290
+const CARAVAN_HEX := 171
+const ROCKFALL_HEX := 264
+const SHORE_ROCKS := 194
+const PUMPKIN_HEX := 203
+const OBSTACLES := preload("res://obstacles.png")
+# Tight atlas regions, with transparent gutters for mipmapped rendering.
+const OBSTACLE_REGIONS := [
+	Rect2(23,54,374,341), Rect2(436,41,379,354), Rect2(857,64,380,320),
+	Rect2(6,533,405,205), Rect2(523,424,205,409), Rect2(847,484,398,300),
+	Rect2(6,907,409,266), Rect2(424,883,406,299), Rect2(835,918,413,242)
+]
+const FOG := [482,483,484,485,486,490,491,492,493,96,97,98,99,100,101,121,122,123]
+var fog_lifted := false
+var rocks_cleared := false
+var shore_rocks_cleared := false
+var pumpkin_cleared := false
+var bridge_repaired := false
+var caravan_cleared := false
+
+func lift_fog():
+	fog_lifted = true
+	refresh_obstacles()
+
+func clear_rocks(id:int = ROCKFALL_HEX):
+	if id==SHORE_ROCKS:
+		shore_rocks_cleared = true
+	elif id==ROCKFALL_HEX:
+		rocks_cleared = true
+	refresh_obstacles()
+
+func clear_pumpkin():
+	pumpkin_cleared = true
+	refresh_obstacles()
+
+func repair_bridge():
+	bridge_repaired = true
+	refresh_obstacles()
+
+func clear_caravan():
+	caravan_cleared = true
+	refresh_obstacles()
+
+func refresh_obstacles():
+	preview_start = NONE
+	details.queue_redraw()
+	queue_redraw()
+
 var gate_locked := true
 const VILLAGES := {
 	268: preload("res://villages/18-Lantern-Glen.png"),
@@ -81,7 +128,7 @@ var current := Vector2i(12,9)
 var route: Array[Vector2i] = []
 var hover := NONE
 var phase := 0.0
-var facing := 1.0
+var traveler := preload("res://traveler.gd").new()
 var scale_board := 1.0
 var center := Vector2.ZERO
 var zoom_factor := 1.0
@@ -147,6 +194,9 @@ func _ready():
 		var lake_cell:Vector2i = tile_numbers.find_key(id)
 		cells.erase(lake_cell)
 		tile_numbers.erase(lake_cell)
+	# Extend Lantern Glen's terrain to its four meadow neighbors.
+	for id in [244,245,267,269]:
+		cells[tile_numbers.find_key(id)] = cells[tile_numbers.find_key(268)]
 	build_trails()
 	if "--overview" in OS.get_cmdline_user_args():
 		zoom_factor = 0.0
@@ -227,6 +277,7 @@ func destination_at(screen:Vector2) -> Vector2i:
 			return tile_numbers.find_key(id)
 	var point := (screen-center)/scale_board
 	for id in town_points:
+		if not fog_lifted and id in FOG: continue
 		var sprite:Texture2D = VILLAGES[id]
 		var area := village_bounds(town_points[id],sprite)
 		if not area.has_point(point): continue
@@ -252,9 +303,16 @@ func pick(screen:Vector2) -> Vector2i:
 			return cell
 	return NONE
 
-func walkable(cell:Vector2i) -> bool:
+func walkable(cell:Vector2i, laying_road := false) -> bool:
 	if not cells.has(cell): return false
 	var id:int = tile_numbers[cell]
+	if not laying_road:
+		if id==CARAVAN_HEX and not caravan_cleared: return false
+		if id==PUMPKIN_HEX and not pumpkin_cleared: return false
+		if id==BRIDGE and not bridge_repaired: return false
+		if not fog_lifted and id in FOG: return false
+		if id==SHORE_ROCKS and not shore_rocks_cleared: return false
+		if id==ROCKFALL_HEX and not rocks_cleared: return false
 	if id in SLIME_RIVER: return id==SLIME_BRIDGE
 	if id in CROW_RIDGE or id in IRON_FENCE or (id==IRON_GATE and gate_locked): return false
 	return id not in RIDGE and id not in VIOLET_RIDGE and id not in SAPPHIRE_RIDGE and (id not in RIVER or id == BRIDGE)
@@ -266,9 +324,9 @@ func bridge_edge(a:Vector2i,b:Vector2i) -> bool:
 	if tile_numbers[b]==CHANNEL_BRIDGE: return tile_numbers[a] in [388,390]
 	return true
 
-func path(start:Vector2i,target:Vector2i) -> Array[Vector2i]:
+func path(start:Vector2i,target:Vector2i,laying_road := false) -> Array[Vector2i]:
 	var result:Array[Vector2i] = []
-	if not walkable(target) or target==start: return result
+	if not walkable(target,laying_road) or target==start: return result
 	var previous := {start:NONE}
 	var depth := {start:0}
 	var elapsed := {start:0.0}
@@ -283,7 +341,7 @@ func path(start:Vector2i,target:Vector2i) -> Array[Vector2i]:
 		for delta in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i(side-1,-1),Vector2i(side,-1),Vector2i(side-1,1),Vector2i(side,1)]:
 			var neighbor:Vector2i = cell+delta
 			if depth.get(neighbor,hops)<hops: continue
-			if not walkable(neighbor) or not bridge_edge(cell,neighbor): continue
+			if not walkable(neighbor,laying_road) or not bridge_edge(cell,neighbor): continue
 			# Finish the previous BFS layer before deciding among equally short routes.
 			var time:float = elapsed[cell]+step_duration(cell,neighbor)
 			if time+0.000001>=elapsed.get(neighbor,INF): continue
@@ -307,7 +365,9 @@ func move_to(target:Vector2i):
 	else:
 		# Finish the current edge before turning, even on a rapid second click.
 		var next := route[0]
-		route = path(next,target)
+		var redirected := path(next,target)
+		if redirected.is_empty() and target!=next: return
+		route = redirected
 		route.push_front(next)
 
 func _unhandled_input(event):
@@ -332,6 +392,7 @@ func _process(delta):
 	clock += delta
 	var remaining:float = delta
 	while remaining>0 and not route.is_empty():
+		traveler.facing = pos(route[0])-pos(current)
 		var duration := step_duration(current,route[0])
 		var needed := (1.0-phase)*duration
 		if remaining+0.00000001<needed:
@@ -425,7 +486,7 @@ func ground(cell:Vector2i):
 	if id in CROW_RIDGE: kind="e"
 	rng.seed=424+id*67
 	var tone := Color(PALETTE[kind.to_lower()])
-	if not walkable(cell) and id not in SLIME_RIVER: tone=tone.darkened(0.24)
+	if not walkable(cell,true) and id not in SLIME_RIVER: tone=tone.darkened(0.24)
 	var base := tone.lerp(Color("291c31"),0.51)
 	terrain_layer.draw_colored_polygon(hex(p,1.006),base)
 	var surface := tone.lerp(Color("ffdd87"),rng.randf_range(0,0.075))
@@ -482,27 +543,6 @@ func landscape(cell:Vector2i):
 		"b":
 			if id not in [278,284] and rng.randf()<0.52: prop(accent,14,26)
 
-
-func runner(p:Vector2):
-	var moving := not route.is_empty()
-	var lift := sin(phase*PI)*5 if moving else sin(clock*3)*0.8
-	oval(p+Vector2(0,9),Vector2(18,6),Color("163e4280"))
-	p.y -= lift
-	for i in [-1,1]:
-		var foot := p+Vector2(6*i,7+i*3*cos(phase*TAU) if moving else 7)
-		oval(foot,Vector2(5,5),Color("252736"))
-	var tail := p+Vector2(-facing*(26+sin(clock*5)*2),-4+sin(clock*6)*3)
-	draw_colored_polygon([p+Vector2(0,-12),tail,tail+Vector2(6*facing,4),tail+Vector2(-facing,9),p],Color("ba303e"))
-	oval(p,Vector2(12,10),OUTLINE)
-	oval(p+Vector2(0,-1),Vector2(10,9),Color("385574"))
-	draw_circle(p+Vector2(0,-13),16,Color("422839"))
-	draw_circle(p+Vector2(0,-14),14,Color("f24c40"))
-	draw_arc(p+Vector2(0,-14),12,PI,PI*1.6,10,Color("ff9972"),3,true)
-	var face := p+Vector2(3*facing,-11)
-	oval(face,Vector2(11,8),Color("391f36"))
-	for i in [-1,1]: oval(face+Vector2(i*4,0),Vector2(1.6,3),Color("fff1b6"))
-	draw_line(p+Vector2(-8,-1),p+Vector2(8,-1),Color("ff6248"),5)
-	draw_circle(p+Vector2(3,0),3,GOLD)
 
 # Bake distance to the exposed coast at four world units per texel.
 # Only edge hexes contribute. The bridge across open water has no shoreline.
@@ -581,10 +621,39 @@ func draw_land():
 		draw_iron(pos(tile_numbers.find_key(id)),false)
 	if gate_locked:
 		draw_iron(pos(tile_numbers.find_key(IRON_GATE)),true)
+	if not caravan_cleared:
+		var wreck := pos(tile_numbers.find_key(CARAVAN_HEX))
+		oval(wreck+Vector2(0,13),Vector2(39,15),Color("45262066"),details)
+		draw_obstacle(0,wreck-Vector2(0,10),86)
+	if not pumpkin_cleared:
+		var patch := pos(tile_numbers.find_key(PUMPKIN_HEX))
+		oval(patch+Vector2(0,18),Vector2(35,12),Color("69371e70"),details)
+		draw_obstacle(1,patch-Vector2(0,8),79)
+	if not rocks_cleared:
+		var rocks := pos(tile_numbers.find_key(ROCKFALL_HEX))
+		draw_obstacle(2,rocks-Vector2(0,6),72)
+	if not shore_rocks_cleared:
+		draw_obstacle(2,pos(tile_numbers.find_key(SHORE_ROCKS))-Vector2(0,5),67)
 	for cell in cells:
 		var number:int = tile_numbers[cell]
-		if VILLAGES.has(number):
+		if VILLAGES.has(number) and (fog_lifted or number not in FOG):
 			draw_village(pos(cell),VILLAGES[number])
+	if not fog_lifted: draw_saltwind_clouds()
+
+func draw_obstacle(index:int, at:Vector2, width:float):
+	var region:Rect2 = OBSTACLE_REGIONS[index]
+	var extent := region.size*(width/region.size.x)
+	details.draw_texture_rect_region(OBSTACLES,Rect2(at-extent*0.5,extent),region)
+
+func draw_saltwind_clouds():
+	rng.seed = 482
+	for id in FOG:
+		var at := pos(tile_numbers.find_key(id))
+		draw_obstacle(7,at+Vector2(0,-9),164)
+	for id in FOG:
+		var at := pos(tile_numbers.find_key(id))
+		var drift := Vector2(rng.randf_range(-11,11),rng.randf_range(4,15))
+		draw_obstacle(6+rng.randi_range(0,2),at+drift,rng.randf_range(145,193))
 
 const TRAIL_TOWNS := [268,147,262,72,226]
 const REGIONAL_TRAILS := [
@@ -605,7 +674,8 @@ func build_trails():
 	var painted := {}
 	for pair in connections:
 		var start:Vector2i = tile_numbers.find_key(pair[0])
-		var steps := path(start,tile_numbers.find_key(pair[1]))
+		# Keep the original road under temporary obstacles.
+		var steps := path(start,tile_numbers.find_key(pair[1]),true)
 		steps.push_front(start)
 		for cell in steps: trail_cells[cell]=true
 		# Shared segments can run in either direction at a junction.
@@ -635,11 +705,14 @@ func draw_dirt_paths():
 	for steps in trail_branches:
 		sample_trail(steps,samples,widths,stones)
 	# Paint each layer across the entire network so junctions have no seams.
+	var under_bridge := pos(tile_numbers.find_key(BRIDGE))
 	for layer in [[3.0,"8462373d"],[1.0,"996735"],[-0.6,"c28b4d"],[-2.2,"e4b671"]]:
 		for i in samples.size():
+			if samples[i].distance_squared_to(under_bridge)<32*32: continue
 			oval(samples[i],Vector2.ONE*(widths[i]+layer[0]),Color(layer[1]),terrain_layer)
 	for stone in stones:
 		var q:Vector2=stone[0]
+		if q.distance_squared_to(under_bridge)<32*32: continue
 		var size:float=stone[1]
 		var shade:Color=stone[2]
 		oval(q,Vector2(size*1.3,size),shade,terrain_layer)
@@ -780,6 +853,9 @@ func draw_crossing(id:int):
 	var across := along.orthogonal()
 	var ink := Color("43231d")
 	var stride := 2*span/count
+	if id==BRIDGE and not bridge_repaired:
+		draw_obstacle(4,p,53)
+		return
 	rng.seed=id
 	for i in count:
 		var mid := p+along*((i+0.5)*stride-span)
@@ -834,8 +910,6 @@ func _draw():
 	var view := get_viewport_rect().size.max(Vector2.ONE)
 	draw_set_transform(center,0,Vector2.ONE*scale_board)
 	var p := player_point()
-	if not route.is_empty():
-		facing = signf(pos(route[0]).x-pos(current).x)
 	if route.is_empty() and (preview_start!=current or preview_target!=hover):
 		preview = path(current,hover)
 		preview_start = current
@@ -856,7 +930,7 @@ func _draw():
 		draw_arc(target,11+sin(clock*5)*1.5,0,TAU,32,Color("fffacb"),3,true)
 	elif hint:
 		rim(p,Color("fffae6"),3,0.92)
-	if hover!=NONE and not walkable(hover):
+	if hover!=NONE and (not walkable(hover) or (route.is_empty() and hover!=current and preview.is_empty())):
 		rim(pos(hover),Color("ff9674"),4,0.93)
 		for side in [-1,1]:
 			var arm := Vector2(10,10*side)
@@ -865,7 +939,8 @@ func _draw():
 		rim(pos(hover),Color("ffffffaa"),2,0.9)
 	draw_town_names(view)
 	draw_set_transform(center+p*scale_board,0,Vector2.ONE*scale_board*1.28)
-	runner(Vector2.ZERO)
+	oval(Vector2(0,9),Vector2(14,5),Color("163e4280"))
+	traveler.paint(self,center+p*scale_board,scale_board*1.28,not route.is_empty(),phase,clock)
 	if numbered:
 		draw_numbers(view)
 	elif hint:
@@ -881,6 +956,7 @@ func draw_town_names(view:Vector2):
 	var font := ThemeDB.fallback_font
 	var px := clampi(roundi(scale_board*18),11,22)
 	for number in VILLAGES:
+		if not fog_lifted and number in FOG: continue
 		var town:Vector2 = town_points[number]
 		var anchor := (center+(town+Vector2(0,45))*scale_board).round()
 		if not Rect2(Vector2.ZERO,view).grow(100).has_point(anchor): continue
