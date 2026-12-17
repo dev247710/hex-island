@@ -218,6 +218,7 @@ func _ready():
 	board.add_child(details)
 	details.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	details.draw.connect(draw_land)
+	add_child(preload("res://headgear.gd").new())
 	get_viewport().size_changed.connect(layout)
 	layout()
 
