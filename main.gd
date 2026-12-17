@@ -218,7 +218,6 @@ func _ready():
 	board.add_child(details)
 	details.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	details.draw.connect(draw_land)
-	add_child(preload("res://headgear.gd").new())
 	get_viewport().size_changed.connect(layout)
 	layout()
 
@@ -463,16 +462,16 @@ func tile_grain() -> ImageTexture:
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
 
-func prop(p:Vector2,id:int,size:float):
+func prop(p:Vector2,id:int,size:float,canvas:Node2D=details):
 	var row := id>>2
 	var column := id%4
 	var cuts := [0,315,617,923,1254]
 	var source := Rect2(column*313.5+3,cuts[row]+3,307.5,cuts[row+1]-cuts[row]-6)
 	var extent := Vector2(size,size*source.size.y/source.size.x)
 	var foot := p+Vector2(2,extent.y*0.34)
-	oval(foot,Vector2(size*0.42,size*0.095),Color("25153152"),details)
-	oval(foot,Vector2(size*0.30,size*0.065),Color("23142442"),details)
-	details.draw_texture_rect_region(ART,Rect2(p-extent/2,extent),source)
+	oval(foot,Vector2(size*0.42,size*0.095),Color("25153152"),canvas)
+	oval(foot,Vector2(size*0.30,size*0.065),Color("23142442"),canvas)
+	canvas.draw_texture_rect_region(ART,Rect2(p-extent/2,extent),source)
 
 func ground(cell:Vector2i):
 	var p := pos(cell)

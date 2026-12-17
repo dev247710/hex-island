@@ -43,6 +43,7 @@ var facing := Vector2(1,1)
 
 const ARMOR := preload("res://armor.png")
 const ARMOR_ICONS := preload("res://armor_icons.png")
+const REAR_GREAVES := preload("res://rear_greaves.png")
 const STRIDE := preload("res://armor_walk.png")
 # Three consecutive IDs per level. Preserve original and starter IDs.
 const LEVELS := [4,1,2,3,5,6,7,8,9,10,11,12,13]
@@ -141,7 +142,7 @@ func item_icon(slot:int,index:int) -> AtlasTexture:
 	icon.filter_clip = true
 	return icon
 
-func draw_piece(canvas:CanvasItem,slot:int,row:int,column:int,top:float):
+func draw_piece(canvas:CanvasItem,slot:int,row:int,column:int,top:float,walking:bool):
 	var moving := column!=0
 	var index:int = body_items[slot]
 	var region := armor_region(slot,index,row,moving)
@@ -158,6 +159,14 @@ func draw_piece(canvas:CanvasItem,slot:int,row:int,column:int,top:float):
 		if column==1:
 			width *= 0.85
 	var dest := Rect2(x-width*0.5,top+y,width,height)
+	# The walk cycle also uses column zero. Replace only the stopped pose.
+	if not walking and row==2 and slot==Slot.LEGS and index in [3,6]:
+		var width_back := 15.4 if index==3 else 15.0
+		dest.position.x = -0.8-width_back/2
+		dest.size.x = width_back
+		var left := 16 if index==3 else 272
+		canvas.draw_texture_rect_region(REAR_GREAVES,dest,Rect2(left,16,224,224))
+		return
 	var sheet := STRIDE if moving else ARMOR
 	if index>=6: sheet = equipment[slot]
 	elif index>=3: sheet = STARTER_STRIDE if moving else STARTER_ARMOR
@@ -281,7 +290,7 @@ func paint(canvas:CanvasItem, anchor:Vector2, scale_factor:float, moving:bool, p
 	var top := target.position.y
 	var waist := 272 if column==0 else 263
 	if body_items[Slot.LEGS]>=0:
-		draw_piece(canvas,Slot.LEGS,row,column,top)
+		draw_piece(canvas,Slot.LEGS,row,column,top,moving)
 	elif body_items[Slot.CHEST]>=0:
 		if column==0:
 			base_slice(canvas,source.position,top,waist,322,137,236)
@@ -290,7 +299,7 @@ func paint(canvas:CanvasItem, anchor:Vector2, scale_factor:float, moving:bool, p
 			base_slice(canvas,source.position,top,waist,300,123,242)
 			base_slice(canvas,source.position,top,300,406)
 	if body_items[Slot.CHEST]>=0:
-		draw_piece(canvas,Slot.CHEST,row,column,top)
+		draw_piece(canvas,Slot.CHEST,row,column,top,moving)
 	elif body_items[Slot.LEGS]>=0:
 		base_slice(canvas,source.position,top,170,waist+6)
 		if column==0:
