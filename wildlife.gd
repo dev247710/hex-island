@@ -6,6 +6,7 @@ const GARDEN := preload("res://garden.png")
 const WIDTH := [88,96,120,72,52,51,48]
 const SPEED := [42,61,32,78,38,55,46]
 const BASELINE := [231,223,230,230]
+var spawn_key:String
 var kind:int
 var level:int
 var health_fraction := 1.0
@@ -15,11 +16,15 @@ var wait:float
 var sign_x := 1.0
 var stride := 0.0
 var bounds:Rect2
+var hud:Array[Rect2]=[]
 var unit:float
 var rng := RandomNumberGenerator.new()
 
 func clear_path(a:Vector2,b:Vector2,props:Array,others:Array) -> bool:
 	var radius:float = WIDTH[kind]*unit*0.34
+	for region in hud:
+		var blocked:=region.grow_individual(maxf(32,radius),10,maxf(32,radius),WIDTH[kind]*unit+16)
+		if blocked.has_point(a) or blocked.has_point(b) or blocked.intersects(Rect2(a,b-a).abs()): return false
 	for prop in props:
 		var near := Geometry2D.get_closest_point_to_segment(prop[0],a,b) if a!=b else a
 		if near.distance_to(prop[0])<radius+prop[1]*0.35: return false

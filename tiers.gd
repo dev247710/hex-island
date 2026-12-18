@@ -1,20 +1,22 @@
 extends RefCounted
 
-# Within a tier: four resources, four materials, nine armor pieces and sixteen armory items.
+# Within a tier: four resources, four materials, nine armor pieces and eighteen armory items.
 # Preserve the copper sword and ring at IDs 17 and 18.
-const STRIDE:=33
+const STRIDE:=35
 const ARMORY:=preload("res://armory.png")
-const GEAR:=["Sword","Axe","Mace","Shield","Greatsword","Greataxe","Greatmace","Wand","Staff","Bow","Crossbow","Ring","Necklace","Trinket","Spellbook","Orb"]
-const OFFSETS:=[17,19,20,21,22,23,24,25,26,27,28,18,29,30,31,32]
+const GEAR:=["Sword","Axe","Mace","Shield","Great Sword","Great Axe","Great Mace","Wand","Staff","Bow","Crossbow","Ring","Necklace","Trinket","Spellbook","Orb","Dagger","Polearm"]
+const OFFSETS:=[17,19,20,21,22,23,24,25,26,27,28,18,29,30,31,32,33,34]
 # Material offsets: 4 timber, 5 metal, 6 fabric, 7 leather.
 const COSTS:=[
  {5:2,4:1},{5:2,4:2},{5:3,4:1},{4:3,5:2},
  {5:4,7:1},{5:3,4:3},{5:4,4:2},
  {4:1,5:1},{4:3,5:1},{4:3,7:1},{4:3,5:2},
- {5:1},{5:2,7:1},{5:1,6:2},{7:2,6:2},{5:2,6:1}
+ {5:1},{5:2,7:1},{5:1,6:2},{7:2,6:2},{5:2,6:1},
+ {5:1,7:1},{5:2,4:3}
 ]
 
-static func armory_icon(tier:int,col:int) -> AtlasTexture:
+static func armory_icon(tier:int,col:int) -> Texture2D:
+	if col>=16: return preload("res://weapon_art.gd").icon(tier,col-16)
 	var icon:=AtlasTexture.new()
 	icon.atlas=ARMORY
 	icon.region=Rect2(col*128,(tier-1)*128,128,128)
@@ -58,3 +60,16 @@ static func art(tier:int,col:int) -> AtlasTexture:
 	icon.filter_clip=true
 	return icon
 
+
+# Provisional vendor values in gold per item.
+static func sell_price(id:int,roll:int=-1)->int:
+	var tier:=tier_of(id)
+	var key:=id%STRIDE
+	if key<4: return tier
+	if key<8: return 3*tier
+	var materials:=0
+	if key<17: materials=[2,4,3][(key-8)%3]
+	else:
+		for n in COSTS[OFFSETS.find(key)].values(): materials+=n
+	var rarity:=preload("res://constellations.gd").grade_of(roll) if roll>=0 else 0
+	return roundi(tier*(3*materials+1)*(1.0+0.25*rarity))

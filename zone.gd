@@ -1,6 +1,22 @@
 extends Control
 
 signal leaving
+signal defeated
+const Combat:=preload("res://combat.gd")
+var fight:Combat
+var returning:=false
+const Layers:=preload("res://zone_layers.gd")
+var layers:Layers
+var layer:Layers.Layer
+var player_id:String
+
+func _exit_tree():
+	if layers and layers.membership.get(player_id)==layer: layers.leave(player_id)
+
+func claim_here(key:String,point:Vector2,reach:float=0.0)->bool:
+	var runner:={"player":player_id,"feet":feet/unit,"speed":inventory.profile.move_speed,"start":clock}
+	return layer.claim(key,point/unit,[runner],reach/unit)==player_id
+
 const SCENERY := {
 	"g":[2,2,0], "f":[0,1,2], "w":[3], "p":[3], "b":[14],
 	"m":[4,15], "r":[4,15], "n":[5], "s":[5], "l":[15,9],
@@ -17,7 +33,9 @@ func reward(spawn:int) -> int:
 	return Tiers.base(resource_tier)+resource_id(spawn)
 
 var inventory:Inventory
-var harvest := CheckBox.new()
+var action_area:=Rect2()
+var switches:Array[Button]=[]
+const ACTIVITIES:=["Woodcutting","Mining","Gathering","Skinning"]
 const SPAWNS_PER_RESOURCE := 3
 # Each spawn has a unique timer and location, even when its reward is identical.
 static func resource_id(spawn:int) -> int:
@@ -31,6 +49,7 @@ const HARVEST_SECONDS := 2.0
 var harvest_elapsed := 0.0
 var gathering := -1:
 	set(value):
+		if gathering>=0 and layer: layer.release(player_id)
 		gathering = value
 		harvest_elapsed = 0.0
 var pickup := Label.new()
@@ -39,7 +58,7 @@ var pickup_time := 0.0
 var animals := []
 var mob_kind:int
 var mob_level:int
-var remaining_levels:Array[int] = []
+var mob_levels:Array[int] = []
 var badge := Label.new()
 var bar_style := StyleBoxFlat.new()
 var props := []
@@ -78,7 +97,7 @@ static func species_at(level:int,hex_id:int) -> int:
 static func description(level:int,hex_id:int) -> String:
 	return "%s  ·  Level %d"%[ANIMAL_NAMES[species_at(level,hex_id)],level]
 
-var attack := CheckBox.new()
+var attack := Button.new()
 var result := Label.new()
 var target:Animal
 var battling := false
@@ -88,7 +107,7 @@ var hero_bar := 1.0
 var hit_enemy := true
 var hit_time := 0.0
 var hits := []
-const HIT_INTERVAL := 0.55
+const Loadout:=preload("res://loadout.gd")
 var pause := 0.0
 var encounter_rng := RandomNumberGenerator.new()
 var exit_button := Button.new()
@@ -117,9 +136,12 @@ func _ready():
 	bar_style.border_color = Color("d8b379")
 	bar_style.set_border_width_all(1)
 	bar_style.set_corner_radius_all(5)
-	remaining_levels.resize(randi_range(4,5))
-	remaining_levels.fill(mob_level)
-	remaining_levels[randi_range(0,remaining_levels.size()-1)] += 1
+	if not layers: layers=Layers.new()
+	player_id=str(get_instance_id())
+	inventory.status_hud.zone=self
+	layer=layers.join(seed_id,player_id,mob_level)
+	mob_levels=layer.levels
+	source_timers=layer.timers
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	add_child(field)
 	field.draw.connect(draw_field)
@@ -129,26 +151,13 @@ func _ready():
 	exit_button.add_theme_font_size_override("font_size",21)
 	exit_button.pressed.connect(leave)
 	add_child(exit_button)
-	harvest.text = "Harvest"
-	harvest.disabled = false
-	if not harvest.disabled:
-		for i in range(SOURCES.size()*SPAWNS_PER_RESOURCE): source_timers[i] = randf_range(0.5,12.0)
-	attack.text = "Attack"
-	attack.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	for check in [attack,harvest]:
-		check.add_theme_font_size_override("font_size",19)
-		check.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	for state in ["normal","hover","pressed","hover_pressed","disabled"]:
-		for check in [attack,harvest]:
-			check.add_theme_stylebox_override(state,exit_button.get_theme_stylebox("hover" if "hover" in state else "normal"))
-	attack.toggled.connect(toggle_attack)
-	add_child(attack)
-	harvest.toggled.connect(toggle_harvest)
-	add_child(harvest)
-	badge.text = description(mob_level,seed_id)
+	for i in range(SOURCES.size()*SPAWNS_PER_RESOURCE): source_timers[i] = randf_range(0.5,12.0)
+	setup_actions()
+	badge.text = preload("res://zone_names.gd").NAMES.get(seed_id,Tiers.AREAS[resource_tier-1])
 	badge.add_theme_stylebox_override("normal",exit_button.get_theme_stylebox("normal"))
 	badge.add_theme_color_override("font_color",Color("ffe5aa"))
-	badge.add_theme_font_size_override("font_size",17)
+	badge.add_theme_font_override("font",inventory.location.serif)
+	badge.add_theme_font_size_override("font_size",18)
 	badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -177,26 +186,70 @@ func _ready():
 	feet = size*0.5
 	layout()
 
+func setup_actions():
+	for id in 5:
+		var b:=attack if id==4 else Button.new()
+		b.toggle_mode=true
+		b.focus_mode=Control.FOCUS_NONE
+		b.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
+		b.tooltip_text="Attack" if id==4 else ACTIVITIES[id]
+		for state in ["normal","hover","pressed","hover_pressed","disabled","focus"]:
+			b.add_theme_stylebox_override(state,StyleBoxEmpty.new())
+		b.draw.connect(draw_action.bind(b,inventory.item_icon(17 if id==4 else id)))
+		if id==4:
+			b.toggled.connect(toggle_attack)
+		else:
+			switches.append(b)
+			b.button_pressed=id==3 and inventory.skinning_enabled
+			b.toggled.connect(set_choice.bind(id))
+		add_child(b)
+
+func set_choice(enabled:bool,id:int):
+	if id==3: inventory.skinning_enabled=enabled
+	if not enabled and gathering>=0 and resource_id(gathering)==id:
+		gathering=-1
+		goal=feet
+
+func draw_action(b:Button,art:Texture2D):
+	var c:=b.size/2
+	var r:=c.x-3
+	var active:=b.button_pressed
+	var rim:=Color("ffdf88") if active else Color("afb9ba")
+	if b.is_hovered() and not b.disabled: rim=Color("fff2ce")
+	b.draw_circle(c,r+2,Color("101829e6"),true,-1,true)
+	b.draw_circle(c,r,rim,true,-1,true)
+	b.draw_circle(c,r-(3 if active else 1.5),Color("136356") if active else Color("17232e"),true,-1,true)
+	var tint:=Color.WHITE if active or b.is_hovered() else Color("a3a8b4")
+	var side:=b.size.x*0.65
+	b.draw_texture_rect(art,Rect2(c-Vector2.ONE*side/2,Vector2.ONE*side),false,tint)
+	if active:
+		var dot:=c+Vector2.ONE*r*0.72
+		b.draw_circle(dot,9,Color("10212d"),true,-1,true)
+		b.draw_circle(dot,7.5,Color("74efc5"),true,-1,true)
+		b.draw_polyline(PackedVector2Array([dot+Vector2(-4,0),dot+Vector2(-1,3),dot+Vector2(4,-3)]),Color("0b3734"),2,true)
+	if b.disabled: b.draw_circle(c,r+1,Color("121b2db0"),true,-1,true)
+
 func layout():
+	if returning: return
 	unit = clampf(minf(size.x/780,size.y/580),0.65,1.65)
 	exit_button.size = Vector2(184,52)
 	exit_button.position = Vector2((size.x-184)/2,size.y-72).round()
-	attack.size = Vector2(125,52)
-	attack.position = Vector2(16,size.y-72)
-	harvest.size = Vector2(133,52)
-	harvest.position = Vector2(151,size.y-72)
-	if size.x<780:
-		exit_button.size.x=140
-		exit_button.position.x=size.x-244
+	var pitch:=minf(76,floorf((size.y-100)/5))
+	var top:=maxf(84,roundf((size.y-pitch*5)/2))
+	var order:=[attack,switches[3],switches[2],switches[1],switches[0]]
+	for i in order.size():
+		var b:Button=order[i]
+		b.size=Vector2.ONE*(pitch-5)
+		b.position=Vector2(8 if size.x<540 else 16,top+pitch*i)
+	action_area=attack.get_rect().merge(switches[0].get_rect()).grow(5)
 	if size.x<540:
-		exit_button.position.x=maxf(6,(size.x-140)/2)
-		attack.position = Vector2(size.x/2-133,size.y-130)
-		harvest.position = Vector2(size.x/2+3,size.y-130)
-	if size.x<330:
-		exit_button.size.x=maxf(90,size.x-192)
-		exit_button.position.x=(size.x-exit_button.size.x)*0.5
-	badge.size = Vector2(240,40)
-	badge.position = Vector2((size.x-badge.size.x)/2,12)
+		exit_button.size.x=minf(140,size.x-action_area.end.x-inventory.button.size.x-15)
+		exit_button.position.x=action_area.end.x+(size.x-action_area.end.x-inventory.button.size.x-4-exit_button.size.x)/2
+	var edge:=inventory.status_hud.zone_rect(size).end.x+6
+	var width:=minf(270,size.x-edge-8)
+	badge.add_theme_font_size_override("font_size",clampi(floori(18*(width-16)/inventory.location.serif.get_string_size(badge.text,0,-1,18).x),10,18))
+	badge.size = Vector2(width,40)
+	badge.position = Vector2(maxf(edge,(size.x-badge.size.x)/2),14)
 	result.size = Vector2(minf(126,size.x-8),36)
 	reset_battle()
 	badge.visible = not result.visible
@@ -205,37 +258,35 @@ func layout():
 	feet = limit(feet)
 	goal = feet
 	gathering = -1
-	pickup.position = Vector2((size.x-pickup.size.x)/2,size.y-(178 if size.x<540 else 120)).round()
+	pickup.position = Vector2((size.x-pickup.size.x)/2,size.y-120).round()
 	scatter()
 	animals.clear()
-	for level in remaining_levels:
-		var animal := Animal.new()
-		animal.level = level
-		if animal.spawn(mob_kind,size,unit,props,animals,feet):
-			animals.append(animal)
+	# A resize rebuilds the visible population without resetting defeated slots.
+	for index in mob_levels.size():
+		if not layer.mob_timers.has(index): spawn_mob(index)
 	advance_sources(0.0)
-	attack.disabled = animals.is_empty()
-	if attack.disabled: attack.button_pressed = false
 	field.queue_redraw()
+
+func spawn_mob(index:int):
+	var animal:=Animal.new()
+	animal.level=mob_levels[index]
+	animal.spawn_key=layer.mob_ids[index]
+	animal.hud.assign([action_area,inventory.status_hud.zone_rect(size),badge.get_rect(),inventory.skills.button.get_rect().merge(inventory.button.get_rect())])
+	if not animal.spawn(mob_kind,size,unit,props,animals,feet):
+		layer.mob_timers[index]=randf_range(0.3,1.2)
+		return
+	layer.mob_timers.erase(index)
+	layer.spent.erase(animal.spawn_key)
+	animals.append(animal)
+
+func advance_mobs(delta:float):
+	for index in layer.mob_timers.keys():
+		layer.mob_timers[index]-=delta
+		if layer.mob_timers[index]<=0: spawn_mob(index)
 
 func limit(p:Vector2) -> Vector2:
 	var margin := Vector2(32,110)*unit
 	return p.clamp(margin,(size-Vector2(margin.x,88)).max(margin))
-
-func _gui_input(event):
-	if event is InputEventMouseButton and event.pressed and event.button_index==MOUSE_BUTTON_LEFT:
-		attack.button_pressed = false
-		harvest.button_pressed = false
-		gathering = -1
-		goal = limit(event.position)
-		for prop in props:
-			if prop[2]>=0: continue
-			var id:int = -1-prop[2]
-			if source_rect(prop).grow(3).has_point(event.position):
-				gathering = id
-				goal = limit(prop[0]+Vector2(0,prop[1]*0.45))
-				break
-		accept_event()
 
 func _unhandled_input(event):
 	if event.is_action_pressed("ui_cancel"):
@@ -243,17 +294,14 @@ func _unhandled_input(event):
 		leave()
 
 func leave():
+	if returning: return
 	hide()
 	leaving.emit()
 	queue_free()
 
-func toggle_harvest(enabled:bool):
-	if not enabled and gathering>=0:
-		gathering = -1
-		goal = feet
-
 func toggle_attack(enabled:bool):
-	if gathering>=0 and harvest.button_pressed: return
+	if returning: return
+	if gathering>=0 and switches[resource_id(gathering)].button_pressed: return
 	gathering = -1
 	if battling:
 		reset_battle()
@@ -276,6 +324,7 @@ func nearest() -> Animal:
 	return closest
 
 func reset_battle():
+	if layer: layer.release(player_id)
 	if target: target.health_fraction = 1.0
 	battling = false
 	hits.clear()
@@ -285,6 +334,7 @@ func reset_battle():
 
 func begin_battle():
 	reset_battle()
+	if not claim_here(target.spawn_key,target.feet,(34.0+Animal.WIDTH[target.kind]*0.46)*unit): return
 	battling = true
 	var gap:float = (47+Animal.WIDTH[target.kind]*0.45)*unit
 	var side := 1.0 if feet.x>target.feet.x else -1.0
@@ -293,30 +343,36 @@ func begin_battle():
 	goal = limit(target.feet+Vector2(side*gap,0))
 	target.goal = target.feet
 	target.sign_x = side
-	# Identical rolls and a random first strike give both sides equal odds.
-	hit_enemy = encounter_rng.randf()<0.5
-	hit_time = 0.16
+	fight=Combat.new(inventory,target.kind,target.level)
+	hero_hp=fight.health
+	enemy_hp=fight.enemy_health
+	hit_enemy=true
+	hit_time = fight.player_due
 	badge.hide()
 
 func advance_battle(delta:float):
 	if feet!=goal: return
 	facing = feet.direction_to(target.feet)
-	target.health_fraction = move_toward(target.health_fraction,enemy_hp/100.0,delta*1.25)
-	hero_bar = move_toward(hero_bar,hero_hp/100.0,delta*1.25)
+	target.health_fraction = move_toward(target.health_fraction,float(enemy_hp)/fight.enemy_health,delta*1.25)
+	hero_bar = move_toward(hero_bar,float(hero_hp)/fight.health,delta*1.25)
 	hit_time -= delta
 	if hit_time>0: return
 	if mini(hero_hp,enemy_hp)==0:
 		resolve_encounter(enemy_hp==0)
 		return
-	var amount := mini(encounter_rng.randi_range(18,33),enemy_hp if hit_enemy else hero_hp)
+	hit_enemy=fight.next_attack()
+	var amount := mini(fight.hit(hit_enemy,encounter_rng),enemy_hp if hit_enemy else hero_hp)
+	if amount>0 or fight.avoided=="Block": inventory.skills.combat_hit(hit_enemy,fight.hands)
 	if hit_enemy: enemy_hp -= amount
-	else: hero_hp -= amount
+	else:
+		hero_hp -= amount
+		if hero_hp==0: returning=true
 	var height:float = Animal.WIDTH[target.kind]*0.35 if hit_enemy else 48.0
 	var point := (target.feet if hit_enemy else feet)-Vector2(0,height*unit)
 	var side := 1.0 if target.feet.x>feet.x else -1.0
-	hits.append({"age":0.0,"point":point,"side":side if hit_enemy else -side,"enemy":hit_enemy,"damage":amount})
-	hit_enemy = not hit_enemy
-	hit_time = HIT_INTERVAL
+	var delay:=fight.schedule(hit_enemy)
+	hits.append({"age":0.0,"point":point,"side":side if hit_enemy else -side,"enemy":hit_enemy,"critical":fight.critical,"damage":amount,"skill":fight.avoided if amount==0 else "Stun" if fight.stunned else fight.special if not hit_enemy and fight.enemy_turn%3==0 else ""})
+	hit_time=0.45 if mini(hero_hp,enemy_hp)==0 else delay+hit_time
 
 func position_result():
 	var age := 1.6-pause
@@ -327,12 +383,17 @@ func position_result():
 	result.scale = Vector2.ONE*(1+0.09*sin(minf(1,age*4)*PI))
 
 func resolve_encounter(won:bool):
+	if not target: return
+	if won and not layer.complete(target.spawn_key,player_id): return
+	if not won: layer.release(player_id)
+	returning=not won
+	inventory.skills.earn(inventory.skills.encounter_xp(target.level,won),"Victory" if won else "Defeat")
 	battling = false
 	goal = feet
 	if won:
-		remaining_levels.erase(target.level)
+		layer.mob_timers[layer.mob_ids.find(target.spawn_key)]=randf_range(RESPAWN_MIN,RESPAWN_MAX)
 		animals.erase(target)
-		if target.kind in [0,1,2,3]: collect(Tiers.base(resource_tier)+3)
+		if switches[3].button_pressed and target.kind in [0,1,2,3]: collect(Tiers.base(resource_tier)+3)
 	result.text = ("Success" if won else "Defeat")
 	result.add_theme_color_override("font_color",Color("bdffa6" if won else "ffa494"))
 	badge.hide()
@@ -340,20 +401,21 @@ func resolve_encounter(won:bool):
 	pause = 1.6
 	position_result()
 	target = null
-	if not won or animals.is_empty():
-		attack.button_pressed = false
-		attack.disabled = animals.is_empty()
+	if not won: attack.button_pressed = false
 
 func find_source_position(id:int,width:float) -> Vector2:
 	var pad := width/2+5
 	var low := Vector2(pad,56+pad)
-	var high := size-Vector2(pad,(136 if size.x<540 else 80)+pad)
+	var high := size-Vector2(pad,80+pad)
 	if high.x<=low.x or high.y<=low.y: return Vector2.INF
 	var previous:Vector2 = last_source_positions.get(id,Vector2.INF)
 	for attempt in 120:
 		var p := Vector2(randf_range(low.x,high.x),randf_range(low.y,high.y))
 		if p.distance_to(previous)<minf(size.x,size.y)*0.18: continue
 		var area := Rect2(p-Vector2.ONE*pad,Vector2.ONE*pad*2)
+		if area.intersects(inventory.status_hud.zone_rect(size)) or area.intersects(action_area): continue
+		if area.intersects(inventory.button.get_rect().grow(4)): continue
+		if area.intersects(inventory.skills.button.get_rect().grow(4)): continue
 		if area.intersects(inventory.profile.button.get_rect().grow(4)): continue
 		if area.intersects(Rect2(feet-Vector2(28,92)*unit,Vector2(56,100)*unit)): continue
 		var free := true
@@ -381,6 +443,7 @@ func advance_sources(delta:float):
 			source_timers[id] = randf_range(0.3,1.2)
 			continue
 		source_timers.erase(id)
+		layer.spent.erase("node_"+str(id))
 		last_source_positions[id] = p
 		props.append([p,width,-1-id])
 		field.queue_redraw()
@@ -389,6 +452,7 @@ func choose_source():
 	var closest := INF
 	for prop in props:
 		if prop[2]>=0: continue
+		if not switches[resource_id(-1-prop[2])].button_pressed: continue
 		if inventory.destination(reward(-1-prop[2]))<0: continue
 		var destination := limit(prop[0]+Vector2(0,prop[1]*0.45))
 		var distance := feet.distance_squared_to(destination)
@@ -402,6 +466,8 @@ func choose_source():
 func collect(id:int):
 	var item:String = inventory.NAMES[id]
 	if inventory.give(id):
+		inventory.skills.harvested(id)
+		inventory.quests.record_harvest(id)
 		pickup.text = "          +1 %s   ·   %d"%[item,inventory.total(id)]
 	else:
 		pickup.text = "          Inventory full"
@@ -411,10 +477,19 @@ func collect(id:int):
 	pickup.show()
 
 func _process(delta):
+	if returning and not battling:
+		pause=maxf(0,pause-delta)
+		position_result()
+		if pause==0:
+			hide()
+			defeated.emit()
+			queue_free()
+		return
 	advance_sources(delta)
+	advance_mobs(delta)
 	if pickup_time>0:
 		pickup_time = maxf(0,pickup_time-delta)
-		pickup.position.y = size.y-(178 if size.x<540 else 120)-12*minf(1,(1.65-pickup_time)*2)
+		pickup.position.y = size.y-120-12*minf(1,(1.65-pickup_time)*2)
 		pickup.modulate.a = minf(1,pickup_time*4)
 		pickup.visible = pickup_time>0
 	clock += delta
@@ -430,7 +505,7 @@ func _process(delta):
 			result.hide()
 			badge.show()
 	# Harvest can redirect a chase, but never interrupt an encounter.
-	if not battling and harvest.button_pressed and gathering<0 and pause==0:
+	if not battling and gathering<0 and pause==0 and (switches[0].button_pressed or switches[1].button_pressed or switches[2].button_pressed):
 		choose_source()
 	if battling:
 		advance_battle(delta)
@@ -442,20 +517,26 @@ func _process(delta):
 			if feet.distance_to(target.feet)<=reach or feet==goal:
 				facing = feet.direction_to(target.feet)
 				begin_battle()
-	var arrival_time := feet.distance_to(goal)/(240.0*unit)
+	var speed:float=inventory.profile.move_speed*unit
+	var arrival_time:=Loadout.arrival(feet.distance_to(goal),speed)
 	if feet!=goal:
 		facing = (goal-feet).normalized()
 		if absf(facing.y)<0.32: facing.y = 0
-		feet = feet.move_toward(goal,240*unit*delta)
+		feet = feet.move_toward(goal,speed*delta)
 		phase = fmod(phase+delta*3.2,1.0)
 	else:
 		phase = 0
 	if gathering>=0 and feet==goal:
-		harvest_elapsed += maxf(0,delta-arrival_time)
+		var node_key:="node_"+str(gathering)
+		if layer.owners.get(node_key)!=player_id and not claim_here(node_key,goal):
+			gathering=-1
+		else:
+			harvest_elapsed += maxf(0,delta-arrival_time)
 	if gathering>=0 and harvest_elapsed>=HARVEST_SECONDS:
 		for prop in props:
 			if prop[2]==-1-gathering:
 				var available := inventory.destination(reward(gathering))>=0
+				if available and not layer.complete("node_"+str(gathering),player_id): break
 				collect(reward(gathering))
 				if available:
 					source_timers[gathering] = randf_range(RESPAWN_MIN,RESPAWN_MAX)
@@ -528,6 +609,15 @@ func draw_hit(hit:Dictionary):
 	var font := ThemeDB.fallback_font
 	var px := roundi(clampf(unit*21,18,30))
 	var text := "-%d"%hit.damage
+	if not hit.skill.is_empty():
+		text=hit.skill+"  "+text if hit.damage>0 else hit.skill
+		px=mini(px,17)
+	if hit.get("critical",false):
+		text="Crit! "+text
+		tint=Color("fff263")
+		px=mini(px+2,24)
+	elif hit.skill=="Miss":
+		tint=Color("e7effa")
 	var w := font.get_string_size(text,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x
 	var pos := point+Vector2(side*(49+10*t),-9-47*t)*unit
 	pos.x = clampf(pos.x-w/2,4,size.x-w-4)
@@ -606,10 +696,9 @@ func scatter():
 	var count := clampi(roundi(size.x*size.y/(39000*unit*unit)),6,42)
 	var occupied:Array[Rect2] = []
 	# Keep pending timers on resize. Only reposition nodes already visible.
-	if not harvest.disabled:
-		count = maxi(2,count-SOURCES.size()*SPAWNS_PER_RESOURCE)
-		for i in range(SOURCES.size()*SPAWNS_PER_RESOURCE):
-			if not source_timers.has(i): source_timers[i] = 0.0
+	count = maxi(2,count-SOURCES.size()*SPAWNS_PER_RESOURCE)
+	for i in range(SOURCES.size()*SPAWNS_PER_RESOURCE):
+		if not source_timers.has(i): source_timers[i] = 0.0
 	for attempt in count*20:
 		if occupied.size()>=count: break
 		var id:int = options[rng.randi()%options.size()]
@@ -618,7 +707,7 @@ func scatter():
 		var pad := width*0.61+8
 		var p := Vector2(rng.randf_range(pad,size.x-pad),rng.randf_range(pad,size.y-pad))
 		var area := Rect2(p-Vector2.ONE*pad,Vector2.ONE*pad*2)
-		if area.intersects(exit_button.get_rect().grow(15)) or area.intersects(attack.get_rect().grow(8)) or area.intersects(harvest.get_rect().grow(8)): continue
+		if area.intersects(exit_button.get_rect().grow(15)) or area.intersects(action_area): continue
 		if area.grow(54*unit).has_point(size*0.5): continue
 		var free := true
 		for other in occupied:

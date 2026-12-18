@@ -2,7 +2,7 @@ config_version=5
 
 [application]
 config/name="Hex Island"
-run/main_scene="res://island.tscn"
+run/main_scene="res://account.tscn"
 config/features=PackedStringArray("4.3", "GL Compatibility")
 
 [rendering]

@@ -10,7 +10,13 @@ var GROUPS := [[4,5,6,7],[8,9,10,11,12,13,14,15,16],[17],[18]]
 const CATEGORIES := ["Refine","Armor","Weapons","Accessories"]
 @onready var bag = get_parent()
 @onready var town = bag.get_node("../Town")
-var entry := []
+var entry:Button
+var tracker:=Button.new()
+var tracker_name:=Label.new()
+var tracker_time:=Label.new()
+var tracker_bar:=ProgressBar.new()
+var tracker_icons:Array[TextureRect]=[]
+var tracker_count:=Label.new()
 var tabs := []
 var choices := []
 var shade := ColorRect.new()
@@ -18,6 +24,7 @@ var panel := Panel.new()
 var heading := Label.new()
 var preview := TextureRect.new()
 var product := Label.new()
+var weapon_stats:=Label.new()
 var grade := Label.new()
 var status := Label.new()
 var make:Button
@@ -27,11 +34,26 @@ var ingredients := []
 var group := 0
 var output := 4
 var narrow := false
-const CRAFT_SECONDS := 5.0
+const CRAFT_SECONDS := 15.0
 const REFINE_SECONDS := 1.0
-var jobs:Array[Dictionary] = []
-var elapsed := 0.0
-var waiting := false
+const RAW_PER_MATERIAL := 3
+class TownQueue:
+	var jobs:Array[Dictionary]=[]
+	var refunds:Array[Dictionary]=[]
+	var elapsed:=0.0
+	var waiting:=false
+
+var queues:Dictionary={}
+var local_queue:TownQueue:
+	get:
+		if not queues.has(town.title): queues[town.title]=TownQueue.new()
+		return queues[town.title]
+var jobs:Array[Dictionary]:
+	get: return local_queue.jobs
+var elapsed:float:
+	get: return local_queue.elapsed
+var waiting:bool:
+	get: return local_queue.waiting
 var queue_button:Button
 var progress := ProgressBar.new()
 var queue_view := Panel.new()
@@ -59,24 +81,44 @@ func add_label(label:Label,px:int):
 	label.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	panel.add_child(label)
 
+# Save jobs alongside inventory so a reload cannot lose or double-charge paid materials.
+func queue_snapshot()->Dictionary:
+	var snapshot:={}
+	for place in queues:
+		var q:TownQueue=queues[place]
+		if q.jobs.is_empty() and q.refunds.is_empty(): continue
+		snapshot[place]={"jobs":q.jobs.duplicate(true),"refunds":q.refunds.duplicate(true),"elapsed":q.elapsed,"waiting":q.waiting}
+	return snapshot
+
+func restore_queues():
+	var snapshot:Dictionary=town.discoveries.get_value("player","equipment",{}).get("queues",{})
+	for place in snapshot:
+		var data:Dictionary=snapshot[place]
+		var q:=TownQueue.new()
+		q.jobs.assign(data.jobs.duplicate(true))
+		q.refunds.assign(data.refunds.duplicate(true))
+		q.elapsed=data.elapsed
+		q.waiting=data.waiting
+		queues[place]=q
+
 func _ready():
 	name="Workshop"
+	restore_queues()
 	for level in range(1,14):
 		var base:=Tiers.base(level)
 		for col in Tiers.GEAR.size():
 			var cost:={}
 			for mat in Tiers.COSTS[col]: cost[base+mat]=Tiers.COSTS[col][mat]
 			RECIPES[base+Tiers.OFFSETS[col]]=cost
-		for i in 4: RECIPES[base+4+i]={base+i:1}
+		for i in 4: RECIPES[base+4+i]={base+i:RAW_PER_MATERIAL}
 		for piece in 9:
 			var mat:int=base+[5,7,6][piece/3]
 			RECIPES[base+8+piece]={mat:[2,4,3][piece%3]}
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	for i in 2:
-		var b:=add_button(self,["Refine","Craft"][i],open.bind(i))
-		b.icon=bag.workshop_icon(i)
-		entry.append(b)
+	entry=add_button(self,"Craft",open.bind(1))
+	entry.icon=bag.shortcut_icon(3)
+	setup_tracker()
 	add_child(shade)
 	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	shade.color=Color("140e1c88")
@@ -95,7 +137,7 @@ func _ready():
 	tier_label.add_theme_color_override("font_color",bag.GOLD)
 	for step in [-1,1]:
 		arrows.append(add_button(panel,"‹" if step<0 else "›",change_tier.bind(step)))
-	for i in 10:
+	for i in 12:
 		var b:=add_button(panel,"",choose.bind(i))
 		b.toggle_mode=true
 		choices.append(b)
@@ -105,6 +147,8 @@ func _ready():
 	add_label(product,18)
 	product.add_theme_font_override("font",town.serif)
 	add_label(grade,14)
+	add_label(weapon_stats,13)
+	weapon_stats.add_theme_color_override("font_color",bag.GOLD)
 	grade.add_theme_color_override("font_color",bag.GOLD)
 	for i in 2:
 		var icon:=TextureRect.new()
@@ -145,6 +189,7 @@ func _ready():
 	rows.size_flags_horizontal=Control.SIZE_EXPAND_FILL
 	rows.add_theme_constant_override("separation",8)
 	decorate()
+	preload("res://window_header.gd").install(panel,panel.get_node("Close"),62)
 	panel.move_child(queue_view,-1)
 	bag.changed.connect(func(): bag_changed=true)
 	town.visibility_changed.connect(sync)
@@ -153,9 +198,63 @@ func _ready():
 	sync()
 	layout()
 
+func setup_tracker():
+	add_child(tracker)
+	tracker.hide()
+	tracker.focus_mode=Control.FOCUS_NONE
+	tracker.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
+	for state in ["normal","hover","pressed"]:
+		tracker.add_theme_stylebox_override(state,bag.box("13212c" if state=="normal" else "213945","deb673"))
+	tracker.pressed.connect(func():
+		open(1)
+		toggle_queue())
+	for i in 5:
+		var icon:=TextureRect.new()
+		icon.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+		icon.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		tracker.add_child(icon)
+		tracker_icons.append(icon)
+		if i==0: place(icon,11,11,48,48)
+		else: place(icon,72+(i-1)*43,74,36,36)
+	for label in [tracker_name,tracker_time,tracker_count]:
+		tracker.add_child(label)
+		label.add_theme_color_override("font_color",bag.GOLD)
+		label.add_theme_font_size_override("font_size",13)
+	tracker_name.add_theme_font_size_override("font_size",16)
+	tracker_name.add_theme_color_override("font_color",bag.CREAM)
+	tracker_name.text_overrun_behavior=TextServer.OVERRUN_TRIM_ELLIPSIS
+	place(tracker_name,70,8,220,24)
+	place(tracker_time,70,31,222,20)
+	place(tracker_count,13,79,54,24)
+	tracker.add_child(tracker_bar)
+	tracker_bar.show_percentage=false
+	tracker_bar.add_theme_stylebox_override("background",bag.box("08131b","08131b"))
+	tracker_bar.add_theme_stylebox_override("fill",bag.box("62c9b1","62c9b1"))
+	place(tracker_bar,70,55,214,6)
+	for child in tracker.get_children(): child.mouse_filter=Control.MOUSE_FILTER_IGNORE
+
+func update_tracker():
+	tracker.visible=not jobs.is_empty() and not shade.visible
+	if not tracker.visible: return
+	var duration:=job_seconds()
+	tracker_name.text=job_name(jobs[0])
+	var verb:="Refining" if duration==REFINE_SECONDS else "Crafting"
+	tracker_time.text=jobs[0].place+" stash full" if waiting else "%s   ·   %.1f s"%[verb,duration-elapsed]
+	tracker_bar.value=100*elapsed/duration
+	tracker_count.visible=jobs.size()>1
+	tracker_count.text="Next" if jobs.size()<=5 else "+%d"%(jobs.size()-5)
+	for i in tracker_icons.size():
+		tracker_icons[i].visible=i<jobs.size()
+		if i<jobs.size(): tracker_icons[i].texture=bag.item_icon(jobs[i].id)
+	tracker.size=Vector2(298,118 if jobs.size()>1 else 74)
+	var span:=size.x-entry.size.x-24
+	tracker.scale=Vector2.ONE*minf(1,(span-12)/298)
+	tracker.position=Vector2(minf(size.x/2,span-tracker.size.x*tracker.scale.x/2),size.y*0.52)-tracker.size*tracker.scale/2
+
 func sync():
 	visible=town.visible and not bag.panel.visible
 	if not visible: shade.hide()
+	else: update_tracker()
 
 func _input(event):
 	if visible and shade.visible and event.is_action_pressed("ui_cancel"):
@@ -183,7 +282,7 @@ func choose_group(index:int):
 	GROUPS[2]=[]
 	GROUPS[3]=[]
 	for col in Tiers.GEAR.size():
-		if col<11 and col!=3: GROUPS[2].append(base+Tiers.OFFSETS[col])
+		if col in [0,1,2,4,5,6,7,8,9,10,16,17]: GROUPS[2].append(base+Tiers.OFFSETS[col])
 	for col in [11,12,13,3,15,14]: GROUPS[3].append(base+Tiers.OFFSETS[col])
 	tier_label.text="Tier %d  ·  %s"%[tier,Tiers.AREAS[tier-1]]
 	for i in tabs.size(): tabs[i].set_pressed_no_signal(i==group)
@@ -206,7 +305,8 @@ func choose(index:int):
 	make.text="Refine" if group==0 else "Craft"
 	refresh()
 
-var refunds:Array[int] = []
+var refunds:Array[Dictionary]:
+	get: return local_queue.refunds
 
 func select_all():
 	quantity.value=quantity.max_value
@@ -214,11 +314,11 @@ func select_all():
 func batch_limit() -> int:
 	var limit:=2147483647
 	for id in RECIPES[output]:
-		var stock:int=bag.total(id)
+		var stock:int=bag.stock(id,town.title)
 		# Queued refining can supply later crafts. Recheck each unit when it starts.
 		if group!=0:
 			for job in jobs:
-				if job.id==id: stock+=job.remaining
+				if job.place==town.title and job.id==id: stock+=job.remaining
 		limit=mini(limit,floori(float(stock)/RECIPES[output][id]))
 	return limit
 
@@ -233,18 +333,22 @@ func update_amount(value:float):
 		var label:Label=ingredients[i][1]
 		label.text=bag.NAMES[id]
 		label=ingredients[i][2]
-		label.text="%d / %d"%[bag.total(id),needed]
-		label.add_theme_color_override("font_color",Color("bde9a8") if bag.total(id)>=needed else Color("ffb39f"))
+		label.text="%d / %d"%[bag.stock(id,town.title),needed]
+		label.add_theme_color_override("font_color",Color("bde9a8") if bag.stock(id,town.title)>=needed else Color("ffb39f"))
 
 func problem() -> String:
-	if group==0: return bag.exchange(output,RECIPES[output])
+	if group==0: return bag.exchange(town.title,RECIPES[output])
 	if not jobs.is_empty(): return ""
-	return bag.exchange(-1,RECIPES[output])
+	return bag.exchange(town.title,RECIPES[output])
 
 func refresh():
 	var kind:String=bag.item_type(output)
-	if group==1: kind=["Heavy","Medium","Light"][(output-Tiers.base(tier)-8)/3]+" armor"
-	grade.text="Tier %d  ·  %s  ·  Owned %d"%[Tiers.tier_of(output),kind,bag.total(output)]
+	if group==1: kind=["Heavy","Medium","Light"][(output-Tiers.base(tier)-8)/3]+" Armor"
+	grade.text="Tier %d  ·  %s  ·  Owned %d"%[Tiers.tier_of(output),kind,bag.stock(output,town.title)]
+	weapon_stats.text=bag.profile.Loadout.weapon_summary(output)
+	preview.tooltip_text=""
+	if group>0:
+		preview.tooltip_text="Rolls a constellation with two attributes and a random rarity."
 	var recipe:Dictionary=RECIPES[output]
 	for i in ingredients.size():
 		var icon:TextureRect=ingredients[i][0]
@@ -271,12 +375,14 @@ func produce():
 	if quantity.get_line_edit().has_focus(): quantity.apply()
 	var count:=int(quantity.value)
 	quantity.value=1
-	jobs.append({"id":output,"remaining":count})
+	jobs.append({"place":town.title,"id":output,"remaining":count})
 	if jobs.size()==1: start_next()
-	else: refresh()
+	else:
+		bag.save_inventory()
+		refresh()
 
-func job_seconds() -> float:
-	if not jobs.is_empty() and bag.item_type(jobs[0].id)=="Material": return REFINE_SECONDS
+func job_seconds(q:TownQueue=local_queue) -> float:
+	if not q.jobs.is_empty() and bag.item_type(q.jobs[0].id)=="Material": return REFINE_SECONDS
 	return CRAFT_SECONDS
 
 func toggle_queue():
@@ -287,23 +393,26 @@ func toggle_queue():
 		rebuild_queue()
 	else: refresh()
 
-func return_materials():
-	while not refunds.is_empty() and bag.give(refunds.back()):
-		refunds.pop_back()
+func return_materials(q:TownQueue=local_queue):
+	for i in range(q.refunds.size()-1,-1,-1):
+		var part:=q.refunds[i]
+		if bag.put(bag.slots if part.source=="" else bag.stash(part.source),part.id,part.count):
+			q.refunds.remove_at(i)
+			bag.refresh()
 
-func start_next():
-	elapsed=0.0
-	waiting=false
+func start_next(q:TownQueue=local_queue):
+	q.elapsed=0.0
+	q.waiting=false
 	var skipped:=0
-	while not jobs.is_empty():
-		var id:int=jobs[0].id
+	while not q.jobs.is_empty():
+		var id:int=q.jobs[0].id
 		# Waiting jobs have no claim on inventory. Charge only the next valid recipe.
 		var cost:Dictionary=RECIPES[id]
-		if bag.exchange(-1,cost,true).is_empty():
-			jobs[0].paid=cost
+		if bag.exchange(q.jobs[0].place,cost,q.jobs[0]).is_empty():
 			break
-		jobs.pop_front()
+		q.jobs.pop_front()
 		skipped+=1
+	if q!=local_queue: return
 	if queue_view.visible: rebuild_queue()
 	refresh()
 	if skipped>0: status.text="Skipped %d · Missing materials"%skipped
@@ -313,18 +422,18 @@ func cancel_job(job:Dictionary):
 		if not is_same(jobs[i],job): continue
 		jobs.remove_at(i)
 		if i==0:
-			for id in job.paid:
-				for n in job.paid[id]: refunds.append(id)
+			refunds.append_array(job.paid)
 			return_materials()
 			start_next()
 		else:
 			rebuild_queue()
 			refresh()
+		bag.save_inventory()
 		return
 
 func job_name(job:Dictionary) -> String:
 	var count:int=job.get("remaining",1)
-	return bag.NAMES[job.id]+(" ×%d"%count if count>1 else "")
+	return (job.place+" · " if job.place!=town.title else "")+bag.NAMES[job.id]+(" ×%d"%count if count>1 else "")
 
 func rebuild_queue():
 	active_label=null
@@ -361,61 +470,69 @@ func rebuild_queue():
 		cancel.custom_minimum_size=Vector2(88,44)
 	if jobs.is_empty():
 		var empty:=Label.new()
-		empty.text="No jobs queued" if refunds.is_empty() else "Free bag space for returned materials"
+		empty.text="No jobs queued" if refunds.is_empty() else "Free space in the original bag or stash for refunds"
 		empty.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 		rows.add_child(empty)
 	update_timer()
 
 func update_timer():
 	progress.max_value=job_seconds()
-	var text:="Craft queue  ·  Empty" if refunds.is_empty() else "Bag full · Refund pending"
+	var text:="Craft queue  ·  Empty" if refunds.is_empty() else "Refund pending"
 	if not jobs.is_empty():
 		var current:=job_name(jobs[0])
-		var time_left:="Bag full" if waiting else "%.1fs"%(job_seconds()-elapsed)
+		var time_left:String=jobs[0].place+" stash full" if waiting else "%.1fs"%(job_seconds()-elapsed)
 		text="Queue (%d)   ·   %s   ·   %s"%[jobs.size(),current,time_left]
-		if is_instance_valid(active_label): active_label.text=current+"\n"+("Bag full" if waiting else "In progress  ·  "+time_left)
+		if is_instance_valid(active_label): active_label.text=current+"\n"+(jobs[0].place+" stash full" if waiting else "In progress  ·  "+time_left)
 	queue_button.text="‹   Back to recipes" if queue_view.visible else text+"     ›"
 	progress.value=elapsed
 
 func _process(delta:float):
-	if bag_changed and not refunds.is_empty():
-		if bag.drag or bag.menu.visible: return
-		return_materials()
-		if queue_view.visible: rebuild_queue()
-		refresh()
-	if jobs.is_empty() or (waiting and not bag_changed):
-		bag_changed=false
+	var changed:=bag_changed
+	bag_changed=false
+	if changed and visible and shade.visible: refresh()
+	for q in queues.values():
+		if not q.jobs.is_empty() or not q.refunds.is_empty():
+			advance(q,delta,changed)
+	if visible:
+		update_tracker()
+		if shade.visible: update_timer()
+
+func advance(q:TownQueue,delta:float,changed:bool):
+	var busy:bool=bag.drag or bag.menu.visible
+	if changed and not q.refunds.is_empty():
+		if busy: bag_changed=true
+		else:
+			return_materials(q)
+			if q==local_queue and queue_view.visible: rebuild_queue()
+	if q.jobs.is_empty() or (q.waiting and not changed): return
+	var duration:=job_seconds(q)
+	q.elapsed=minf(duration,q.elapsed+delta)
+	if q.elapsed<duration: return
+	if busy:
+		bag_changed=true
 		return
-	var duration:=job_seconds()
-	elapsed=minf(duration,elapsed+delta)
-	if elapsed>=duration:
-		if bag.drag or bag.menu.visible: return
-		var id:int=jobs[0].id
-		bag_changed=false
-		waiting=not bag.give(id)
-		if not waiting:
-			if jobs[0].get("remaining",1)>1:
-				jobs[0].remaining-=1
-			else:
-				jobs.pop_front()
-			start_next()
-			if not status.text.begins_with("Skipped"):
-				status.text="+1 %s added to bag"%bag.NAMES[id]
-				status.add_theme_color_override("font_color",Color("bde9a8"))
-	update_timer()
+	var job:=q.jobs[0]
+	var id:int=job.id
+	if id%Tiers.STRIDE>=8 and not job.has("roll"): job.roll=bag.profile.Stars.generate()
+	q.waiting=not bag.put(bag.stash(job.place),id,1,job.get("roll",-1))
+	if q.waiting:
+		bag.save_inventory()
+		return
+	var crafted_name:=str(bag.profile.Stars.title(bag.NAMES[id],job.get("roll",-1)))
+	job.erase("roll")
+	job.remaining-=1
+	if job.remaining==0: q.jobs.pop_front()
+	start_next(q)
+	bag.refresh()
+	bag.skills.crafted(id)
+	bag.quests.record_workshop_output(id)
+	if q==local_queue and not status.text.begins_with("Skipped"):
+		status.text="+1 %s → %s stash"%[crafted_name,job.place]
+		status.add_theme_color_override("font_color",Color("bde9a8"))
 
 func layout():
-	if entry.size()<2 or not make: return
-	var small:=size.x<780
-	for i in 2:
-		var b:Button=entry[i]
-		b.add_theme_font_size_override("font_size",12 if small else 16)
-		b.icon_alignment=HORIZONTAL_ALIGNMENT_CENTER if small else HORIZONTAL_ALIGNMENT_LEFT
-		b.vertical_icon_alignment=VERTICAL_ALIGNMENT_TOP if small else VERTICAL_ALIGNMENT_CENTER
-		b.add_theme_constant_override("icon_max_width",27 if small else 40)
-		b.size=Vector2(72,52) if small else Vector2(132,52)
-		b.position=Vector2(size.x-(98 if small else 182)-(2-i)*(b.size.x+7),size.y-72)
-
+	if not entry or not make: return
+	bag.layout_shortcut(entry,3)
 	narrow=size.x<615 and size.y>=480
 	var design:=Vector2(380,740) if narrow else Vector2(802,608)
 	var factor:=minf(1.16,minf((size.x-14)/design.x,(size.y-14)/design.y))
@@ -425,7 +542,7 @@ func layout():
 	var width:=design.x
 	var edge:=14 if narrow else 24
 	var bottom:=design.y-64
-	place(panel.get_node("Close"),width-edge-38,16,38,38)
+	place(panel.get_node("Close"),width-edge-38,12,38,38)
 	place(emblem,edge,10,48,48)
 	place(heading,edge+58,7,width-132,33)
 	place(location,edge+59,38,width-132,19)
@@ -448,10 +565,6 @@ func layout():
 		var row_width:=columns
 		var row:=i/columns
 		var col:=i%columns
-		if group==2:
-			row_width=3 if i<6 else 4
-			row=mini(i/3,2)
-			col=i-row*3
 		place(b,x-row_width*cell*0.5+col*cell+4,start_y+row*cell+4,cell-8,cell-8)
 	var left:=14 if narrow else 407
 	var w:=width-edge-left
@@ -462,9 +575,11 @@ func layout():
 	place(preview,left+14 if narrow else cx-side/2,top+8 if narrow else top+15,side,side)
 	product.horizontal_alignment=HORIZONTAL_ALIGNMENT_LEFT if narrow else HORIZONTAL_ALIGNMENT_CENTER
 	grade.horizontal_alignment=product.horizontal_alignment
+	weapon_stats.horizontal_alignment=product.horizontal_alignment
 	product.add_theme_font_size_override("font_size",18 if narrow else 23)
-	place(product,left+98 if narrow else left,top+16 if narrow else top+144,w-101 if narrow else w,30)
+	place(product,left+98 if narrow else left,top+6 if narrow else top+132,w-101 if narrow else w,30)
 	place(grade,product.position.x,product.position.y+31,product.size.x,21)
+	place(weapon_stats,grade.position.x,grade.position.y+20,grade.size.x,19)
 	var line:=top+87 if narrow else top+207
 	place(required,left+18,line,w-36,19)
 	place(stock,left+18,line,w-36,19)
