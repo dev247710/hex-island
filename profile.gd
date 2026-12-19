@@ -12,7 +12,20 @@ var worn:=[-1,-1,-1,-1,-1,-1,-1,-1]
 var button:=Button.new()
 var modal:=ColorRect.new()
 var frame:=Panel.new()
+var player_page:=Control.new()
+var navigation:Array[Button]=[]
+var reputation_page:=ScrollContainer.new()
+var towns:=GridContainer.new()
+var scores:={}
+var town_rows:Array[Panel]=[]
+const STANDINGS:=["Neutral","Friendly","Trusted","Revered"]
+const REPUTATION_TARGETS:=[0,1000,5000,10000]
+const STANDING_COLORS:=["bed0df","78dec1","86bfff","ffcf82"]
 var player_name:=Button.new()
+const Appearance=preload("res://appearance.gd")
+var face_id:=0
+var appearance:=Appearance.new()
+var change_look:=Button.new()
 var portrait:=Control.new()
 var cards:Array[Button]=[]
 const STATS:=["Strength","Agility","Intellect","Wisdom","Stamina","Endurance"]
@@ -24,9 +37,9 @@ var notice:Label
 
 const EFFECTS:=[
 	"Strength improves movement speed and melee damage with swords, axes, maces and polearms.",
-	"Agility helps evade and parry, and boosts daggers, bows and crossbows.",
-	"Intellect increases damage with wands and staffs.",
-	"Wisdom boosts magic damage and reduces enemy special attacks.",
+	"Agility improves melee and ranged critical chance, evasion, parrying and damage with daggers, bows and crossbows.",
+	"Intellect improves spell damage, accuracy and critical chance.",
+	"Wisdom improves spell damage and critical chance and reduces enemy special attacks.",
 	"Stamina increases health and movement speed in zones.",
 	"Endurance increases movement speed and shield block chance."
 ]
@@ -40,7 +53,7 @@ func bonus(id:int) -> Array:
 	elif offset in [27,28,33]: attribute=1
 	elif offset in [25,26,32]: attribute=2
 	elif offset in [18,29,30,31]: attribute=3
-	elif offset==21: return [4,1.5]
+	elif offset==21: return [4,1]
 	return [attribute,level*(2 if bag.item_type(id)=="Two-handed" else 1)]
 
 func effects(id:int,roll:int)->Array:
@@ -48,7 +61,7 @@ func effects(id:int,roll:int)->Array:
 	var pair:Array=Stars.PAIRS[roll%Stars.PAIRS.size()]
 	var value:=(Tiers.tier_of(id)+Stars.grade_of(roll))*(2 if bag.item_type(id)=="Two-handed" else 1)
 	var result:=[[pair[1],value],[pair[2],value]]
-	if id%Tiers.STRIDE==21: result.append([4,1.5])
+	if id%Tiers.STRIDE==21: result.append([4,1])
 	return result
 
 func bonus_text(id:int,roll:int=-1)->String:
@@ -152,6 +165,9 @@ func _ready():
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
 	var town=get_node("../../Town")
+	var saved:Dictionary=town.discoveries.get_value("player","appearance",{})
+	face_id=clampi(int(saved.get("portrait",0)),0,31)
+	traveler.female=bool(saved.get("female",false))
 	town.style_button(button)
 	button.focus_mode=Control.FOCUS_NONE
 	button.text="Profile"
@@ -177,19 +193,30 @@ func _ready():
 	close.size=Vector2(38,38)
 	close.pressed.connect(toggle)
 	preload("res://window_header.gd").install(frame,close,57,bag.shortcut_icon(1))
-	frame.add_child(player_name)
+	setup_pages(town)
+	player_page.add_child(player_name)
 	player_name.flat=true
 	player_name.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
 	player_name.add_theme_font_override("font",town.serif)
 	player_name.add_theme_color_override("font_color",Color("ffdc98"))
 	player_name.pressed.connect(edit_name)
-	frame.add_child(portrait)
+	player_page.add_child(portrait)
+	portrait.texture_filter=CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	portrait.draw.connect(draw_hero)
+	portrait.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
+	portrait.gui_input.connect(func(event):
+		if event is InputEventMouseButton and event.button_index==MOUSE_BUTTON_LEFT and event.pressed:
+			portrait.accept_event()
+			appearance.open())
+	player_page.add_child(change_look)
+	style(change_look)
+	change_look.text="Appearance"
+	change_look.pressed.connect(appearance.open)
 	for i in LABELS.size():
 		var card:=Button.new()
 		style(card)
 		card.pressed.connect(remove_item.bind(i))
-		frame.add_child(card)
+		player_page.add_child(card)
 		cards.append(card)
 		var icon:=TextureRect.new()
 		icon.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
@@ -198,20 +225,115 @@ func _ready():
 		card.add_child(icon)
 		card.mouse_entered.connect(show_item.bind(i))
 		card.mouse_exited.connect(func(): tip.hide())
-	rank_label=caption(frame,14,"ffda94")
+	rank_label=caption(player_page,14,"ffda94")
 	rank_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	sheet=Sheet.new(self)
 	modal.visibility_changed.connect(func(): sheet.clear(sheet.selected))
-	notice=caption(frame,13,"eac897")
+	notice=caption(player_page,13,"eac897")
 	notice.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	frame.add_child(inventory_button)
+	player_page.add_child(inventory_button)
 	style(inventory_button)
 	inventory_button.text="Open inventory"
 	inventory_button.pressed.connect(bag.toggle)
-	frame.add_child(tip)
+	player_page.add_child(tip)
+	add_child(appearance)
+	modal.hidden.connect(appearance.hide)
 	resized.connect(layout)
 	bag.panel.visibility_changed.connect(layout)
 	layout()
+	refresh()
+
+func setup_pages(town):
+	preload("res://window_header.gd").add_tab_body(frame,99)
+	for title in ["Player","Skills","Reputation"]:
+		var tab:=Button.new()
+		preload("res://window_header.gd").style_page_tab(tab,town.serif)
+		tab.text=title
+		tab.pressed.connect(open_page.bind(navigation.size()))
+		frame.add_child(tab)
+		navigation.append(tab)
+	player_page.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	frame.add_child(player_page)
+	player_page.position.y=47
+	frame.add_child(reputation_page)
+	reputation_page.hide()
+	reputation_page.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	reputation_page.add_child(towns)
+	towns.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+	towns.add_theme_constant_override("h_separation",8)
+	towns.add_theme_constant_override("v_separation",6)
+	var ids=town.board.VILLAGES.keys()
+	ids.sort_custom(func(a,b): return town.board.town_names[a]<town.board.town_names[b])
+	for id in ids:
+		var row:=Panel.new()
+		row.size_flags_horizontal=Control.SIZE_EXPAND_FILL
+		row.custom_minimum_size.y=69
+		row.mouse_filter=Control.MOUSE_FILTER_PASS
+		row.add_theme_stylebox_override("panel",bag.box("1c313f","344f59"))
+		towns.add_child(row)
+		town_rows.append(row)
+		var label:=caption(row,17,"fff1d2")
+		label.add_theme_font_override("font",town.serif)
+		label.text=town.board.town_names[id]
+		label.position=Vector2(14,8)
+		var rank:=caption(row,14,"fff1d2")
+		var score:=caption(row,13,"c8d9e3")
+		for field in [rank,score]:
+			field.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+			field.position=Vector2(-151,10 if field==rank else 37)
+			field.size=Vector2(137,20)
+			field.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+		var progress:=ProgressBar.new()
+		progress.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		row.add_child(progress)
+		progress.set_anchors_preset(Control.PRESET_TOP_WIDE)
+		progress.offset_left=14
+		progress.offset_right=-130
+		progress.offset_top=42
+		progress.offset_bottom=52
+		progress.show_percentage=false
+		progress.add_theme_stylebox_override("background",bag.box("0c1c26","0c1c26"))
+		progress.add_theme_stylebox_override("fill",bag.box("ffffff","ffffff"))
+		scores[id]={rank=rank,score=score,bar=progress}
+
+func reputation_number(value:int)->String:
+	var digits:=str(value)
+	var index:=digits.length()-3
+	while index>0:
+		digits=digits.insert(index,",")
+		index-=3
+	return digits
+
+func refresh_reputation():
+	for id in scores:
+		var points:int=bag.location.reputation(id)
+		var row:Dictionary=scores[id]
+		var rank:=0
+		while rank+1<STANDINGS.size() and points>=REPUTATION_TARGETS[rank+1]:
+			rank+=1
+		var highest:=rank==STANDINGS.size()-1
+		var target:int=REPUTATION_TARGETS[rank if highest else rank+1]
+		var color:=Color(STANDING_COLORS[rank])
+		row.rank.text=STANDINGS[rank]
+		row.rank.add_theme_color_override("font_color",color)
+		row.bar.get_theme_stylebox("fill").bg_color=color
+		row.bar.get_theme_stylebox("fill").border_color=color
+		row.bar.max_value=target
+		row.bar.value=mini(points,target)
+		row.score.text=reputation_number(points)+(" · Max" if highest else " / "+reputation_number(target))
+
+func open_page(index:int):
+	if bag.panel.visible: bag.toggle()
+	tip.hide()
+	sheet.clear(sheet.selected)
+	for i in navigation.size():
+		navigation[i].set_pressed_no_signal(i==index)
+		navigation[i].size.y=40 if i==index else 38
+	player_page.visible=index==0
+	bag.skills.frame.visible=index==1
+	reputation_page.visible=index==2
+	modal.show()
+	if index==1: bag.skills.refresh()
 	refresh()
 
 func edit_name():
@@ -232,10 +354,7 @@ func edit_name():
 		refresh()
 
 func draw_hero():
-	var center:=portrait.size/2
-	portrait.draw_circle(center,86,Color("203b46"))
-	portrait.draw_arc(center,86,0,TAU,80,Color("977f59"),1.5,true)
-	traveler.paint(portrait,center+Vector2(0,47),3.05,false,0,0,Vector2.ONE)
+	Appearance.draw_face(portrait,portrait.size/2,85,face_id)
 
 func show_item(i:int):
 	var id:int=worn[i]
@@ -254,6 +373,8 @@ func refresh():
 	elif notice.text.begins_with("Guest"): notice.text="Tap your name to edit it."
 	var level:int=bag.skills.level
 	rank_label.text="Level %d   ·   %s / %d XP"%[level,str(bag.skills.level_xp),bag.skills.next_cost]
+	if reputation_page.visible:
+		refresh_reputation()
 	totals.fill(1)
 	for i in cards.size():
 		var b:=cards[i]
@@ -264,23 +385,20 @@ func refresh():
 		if id>=0:
 			for effect in effects(id,rolls[i]):
 				totals[effect[0]]+=effect[1]
-	if worn[OFF_HAND]%Tiers.STRIDE==21:
-		var converted:float=totals[0]*0.25
-		totals[0]-=converted
-		totals[4]+=converted
 	move_speed=Loadout.movement(totals,worn)
 	sheet.refresh(self)
 	portrait.queue_redraw()
 	bag.status_hud.queue_redraw()
 
 func toggle():
+	if appearance.visible:
+		appearance.hide()
+		return
 	if modal.visible:
 		modal.hide()
 	else:
 		if bag.panel.visible: bag.toggle()
-		notice.text="Tap a stat for details or an item to unequip."
-		modal.show()
-		refresh()
+		open_page(0)
 
 func layout():
 	if cards.size()!=8: return
@@ -288,19 +406,38 @@ func layout():
 	button.visible=not bag.panel.visible
 	var narrow:=size.x<600 and size.y>size.x
 	var design:=Vector2(376,820) if narrow else Vector2(760,706)
+	var body_size:=design
+	design.y+=47
 	var scale_factor:=minf(1.18,minf((size.x-12)/design.x,(size.y-12)/design.y))
 	frame.size=design
 	frame.scale=Vector2.ONE*scale_factor
 	frame.position=((size-design*scale_factor)/2).round()
 	close.position=Vector2(design.x-52,9)
+	player_page.size=body_size
+	var tab_width:=(design.x-28)/3
+	for i in navigation.size():
+		navigation[i].position=Vector2(12+i*(tab_width+2),61)
+		navigation[i].size=Vector2(tab_width,40 if navigation[i].button_pressed else 38)
+		navigation[i].add_theme_font_size_override("font_size",14 if narrow else 17)
+	reputation_page.position=Vector2(14,113)
+	reputation_page.size=design-Vector2(28,128)
+	var columns:=1 if narrow else 2
+	if towns.columns!=columns:
+		towns.columns=columns
+		# GridContainer fills rows first. Interleave the two alphabetical halves.
+		var split:=ceili(town_rows.size()/2.0)
+		for i in town_rows.size():
+			var index:=i if narrow else i/2+(i%2)*split
+			towns.move_child(town_rows[index],i)
+	if bag.skills.is_node_ready(): bag.skills.layout()
 	portrait.size=Vector2(180,180)
 	var side:=53 if narrow else 61
 	var gear_width:=376 if narrow else 374
 	var gap:=side+9
 	player_name.position=Vector2(gear_width/2-102,68)
 	player_name.size=Vector2(204,32)
-	portrait.scale=Vector2.ONE*(0.94 if narrow else 1.07)
-	portrait.position=Vector2(gear_width/2,66+gap*2+10)-portrait.size*portrait.scale/2
+	portrait.scale=Vector2.ONE*(0.82 if narrow else 1.0)
+	portrait.position=Vector2(gear_width/2,66+gap*2-16)-portrait.size*portrait.scale/2
 	for i in cards.size():
 		var b:=cards[i]
 		b.size=Vector2.ONE*side
@@ -308,11 +445,13 @@ func layout():
 		var icon=b.get_child(0)
 		icon.position=Vector2(5,5)
 		icon.size=b.size-Vector2(10,10)
+	change_look.size=Vector2(164,34)
+	change_look.position=Vector2(gear_width/2-82,271 if narrow else 309)
 	rank_label.position=Vector2(0,310 if narrow else 350)
 	rank_label.size=Vector2(gear_width,24)
 	sheet.layout(narrow)
 	notice.size=Vector2(design.x,24)
-	notice.position=Vector2(0,design.y-89)
+	notice.position=Vector2(0,body_size.y-89)
 	inventory_button.size=Vector2(192,42)
-	inventory_button.position=Vector2(design.x/2-96,design.y-59)
+	inventory_button.position=Vector2(design.x/2-96,body_size.y-59)
 

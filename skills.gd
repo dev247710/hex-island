@@ -22,9 +22,21 @@ var sections:Array[Label]=[]
 func skill_keys() -> Array:
 	return [COMBAT,CRAFTING,RESOURCES][category]
 
+func skill_level(group:int,key:int)->int:
+	return 1+int(xp[group].get(key,0))/XP_PER_LEVEL
+
+static func harvest_requirement(tier:int)->int:
+	if tier==1: return 1
+	if tier==2: return 2
+	return 10
+
+func can_harvest(id:int)->bool:
+	var key:=id%Tiers.STRIDE
+	return key in HARVEST and skill_level(2,key)>=harvest_requirement(Tiers.tier_of(id))
+
 func harvested(id:int):
 	var key:=id%Tiers.STRIDE
-	if key in HARVEST:
+	if can_harvest(id):
 		grant(2,key,10)
 		earn(5,"Skinning" if key==3 else "Gathering")
 
@@ -82,23 +94,19 @@ func earn(points:float,source:String=""):
 
 var category:=0
 var page:=0
-var button:=Button.new()
-var modal:=ColorRect.new()
-var frame:=Panel.new()
+var frame:=Control.new()
 var tabs:Array[Button]=[]
 var rows:=[]
 var previous:Button
 var next:Button
 var counter:Label
-var close:Button
-var hint:Label
-var title:Label
+const CATEGORY_ART:=preload("res://skill_categories.png")
 @onready var bag=get_parent()
 @onready var town=get_node("../../Town")
 
 func grant(group:int,key:int,amount:int):
 	xp[group][key]=xp[group].get(key,0)+amount
-	if modal.visible and group==category: refresh()
+	if frame.is_visible_in_tree() and group==category: refresh()
 
 func combat_hit(attacking:bool,gear:Array=bag.profile.worn):
 	var distinct:={}
@@ -127,11 +135,11 @@ func crafted(id:int):
 		grant(1,key,10)
 		earn(25)
 
-func skill_name(key:int) -> String:
-	if category==2: return ["Woodcutting","Mining","Gathering","Skinning","Woodworking","Smelting","Weaving","Tanning"][key]
+func skill_name(key:int,group:int=category) -> String:
+	if group==2: return ["Woodcutting","Mining","Gathering","Skinning","Woodworking","Smelting","Weaving","Tanning"][key]
 	if key==DUAL_WIELD: return "Dual Wield"
 	if key>=17: return Tiers.GEAR[Tiers.OFFSETS.find(key)]
-	if category==0: return ["Heavy Armor","Medium Armor","Light Armor"][ARMOR.find(key)]
+	if group==0: return ["Heavy Armor","Medium Armor","Light Armor"][ARMOR.find(key)]
 	return NAMES[key-8]
 
 func caption(parent:Control,px:int,ink:String) -> Label:
@@ -151,6 +159,51 @@ func action(text:String,callback:Callable) -> Button:
 	frame.add_child(b)
 	return b
 
+func setup_categories():
+	var sheet:=CATEGORY_ART
+	for i in 3:
+		var button:=action(["Combat","Crafting","Resources"][i],choose.bind(i))
+		button.toggle_mode=true
+		var label=caption(button,13,"ffdc89")
+		label.text=button.text
+		button.text=""
+		button.tooltip_text=label.text
+		label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		label.size=Vector2(100,20)
+		label.position=Vector2(0,49)
+		var art=TextureRect.new()
+		art.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		art.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode=TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		art.texture_filter=CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		var part=AtlasTexture.new()
+		part.atlas=sheet
+		part.region=Rect2(i*sheet.get_width()/3.0,0,sheet.get_width()/3.0,sheet.get_height())
+		art.texture=part
+		art.position=Vector2(29,4)
+		art.size=Vector2(42,42)
+		button.add_child(art)
+		for state in ["normal","hover","pressed","hover_pressed"]:
+			var on=state in ["pressed","hover_pressed"]
+			var style=bag.box("51402d" if on else "112534","ffce76" if on else "668092")
+			style.set_border_width_all(2 if on else 1)
+			style.set_corner_radius_all(25)
+			style.expand_margin_left=-25
+			style.expand_margin_right=-25
+			style.expand_margin_bottom=-20
+			if on:
+				style.shadow_size=9
+				style.shadow_color=Color("f0b84a55")
+			button.add_theme_stylebox_override(state,style)
+		button.mouse_entered.connect(art.set_modulate.bind(Color.WHITE))
+		button.mouse_exited.connect(update_button.bind(button,art,label))
+		tabs.append(button)
+
+func update_button(button,art,label):
+	var on=button.button_pressed
+	art.modulate=Color.WHITE if on or button.is_hovered() else Color("afb9c6")
+	label.add_theme_color_override("font_color",Color("ffda87" if on else "c2d4db"))
+
 func _ready():
 	name="Skills"
 	load_character()
@@ -158,40 +211,15 @@ func _ready():
 	bag.profile.refresh()
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	town.style_button(button)
-	button.text="Skills"
-	button.focus_mode=Control.FOCUS_NONE
-	button.icon=bag.shortcut_icon(2)
-	button.expand_icon=true
-	button.pressed.connect(toggle)
-	add_child(button)
-	add_child(modal)
-	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	modal.color=Color("081323ad")
-	modal.hide()
-	modal.add_child(frame)
-	var bg=bag.box("13212c","bd995d")
-	bg.set_corner_radius_all(16)
-	frame.add_theme_stylebox_override("panel",bg)
-	title=caption(frame,25,"fff1d2")
-	title.text="Skills"
-	title.add_theme_font_override("font",town.serif)
-	close=action("×",toggle)
-	preload("res://window_header.gd").install(frame,close,51,bag.shortcut_icon(2))
-	for i in 3:
-		var tab:=action(["Combat","Crafting","Resources"][i],choose.bind(i))
-		tab.toggle_mode=true
-		for state in ["pressed","hover_pressed"]:
-			tab.add_theme_stylebox_override(state,bag.box("38515a","efc37c"))
-			tab.add_theme_color_override("font_"+state+"_color",bag.GOLD)
-		tabs.append(tab)
+	frame.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	bag.profile.frame.add_child(frame)
+	frame.hide()
+	setup_categories()
 	for section in ["Harvesting","Refining"]:
 		var heading:=caption(frame,17,"ffcf86")
 		heading.text=section
 		heading.add_theme_font_override("font",town.serif)
 		sections.append(heading)
-	hint=caption(frame,13,"abc5cf")
-	hint.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	for i in PAGE_SIZE:
 		var card:=Panel.new()
 		card.add_theme_stylebox_override("panel",bag.box("1e333f","344f59"))
@@ -225,26 +253,9 @@ func _ready():
 	next=action("›",turn.bind(1))
 	counter=caption(frame,14,"efcb93")
 	counter.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	for c in [bag.panel,bag.profile.modal,bag.get_node("Workshop").shade]:
-		c.visibility_changed.connect(sync)
 	resized.connect(layout)
 	layout()
 	choose(0)
-	sync()
-
-func sync():
-	button.visible=not bag.panel.visible
-	if not button.visible or bag.profile.modal.visible or bag.get_node("Workshop").shade.visible:
-		modal.hide()
-
-func toggle():
-	if modal.visible:
-		modal.hide()
-		return
-	bag.profile.modal.hide()
-	bag.get_node("Workshop").shade.hide()
-	modal.show()
-	refresh()
 
 func choose(group:int):
 	category=group
@@ -259,8 +270,10 @@ func turn(step:int):
 
 func refresh():
 	var keys:=skill_keys()
-	for i in 3: tabs[i].set_pressed_no_signal(i==category)
-	hint.text=["Land hits with weapons and take hits in armor.","Complete equipment recipes to gain crafting XP.","Gather resources and refine them into materials."][category]
+	for i in 3:
+		var button:=tabs[i]
+		button.set_pressed_no_signal(i==category)
+		update_button(button,button.get_child(1),button.get_child(0))
 	for c in [previous,next,counter]: c.visible=keys.size()>PAGE_SIZE
 	counter.text="%d / %d"%[page+1,ceili(float(keys.size())/PAGE_SIZE)]
 	for i in PAGE_SIZE:
@@ -273,7 +286,7 @@ func refresh():
 		row[1].texture=bag.item_icon(Tiers.base(4 if category==0 else 1)+(17 if key==DUAL_WIELD else key))
 		row[1].get_child(0).texture=row[1].texture if key==DUAL_WIELD else null
 		row[2].text=skill_name(key)
-		row[3].text="Lv. %d"%(1+points/XP_PER_LEVEL)
+		row[3].text="Lv. %d"%skill_level(category,key)
 		row[4].text="%d / %d XP"%[points%XP_PER_LEVEL,XP_PER_LEVEL]
 		row[5].value=points%XP_PER_LEVEL
 
@@ -283,26 +296,19 @@ func place(c:Control,x:float,y:float,w:float,h:float):
 
 func layout():
 	if not counter: return
-	bag.layout_shortcut(button,2)
-	var mobile:=size.x<580 and size.y>size.x
-	var design:=Vector2(374,758) if mobile else Vector2(708,566)
-	if category==2: design.y=676 if mobile else 515
-	var factor:=minf(1.15,minf((size.x-12)/design.x,(size.y-12)/design.y))
+	var mobile:bool=bag.profile.frame.size.x<600
+	var design:Vector2=bag.profile.frame.size-Vector2(0,50)
 	frame.size=design
-	frame.scale=Vector2.ONE*factor
-	frame.position=((size-design*factor)/2).round()
+	frame.position=Vector2(0,50)
 	var width:=design.x
-	place(title,61,6,210,40)
-	place(close,width-52,7,38,38)
+	var gap:=110 if mobile else 136
 	for i in 3:
-		tabs[i].add_theme_font_size_override("font_size",14 if mobile else 16)
-		place(tabs[i],15+i*(width-22)/3,57,(width-22)/3-8,39)
-	place(hint,4,98,width-8,32)
+		place(tabs[i],width/2-50+(i-1)*gap,58,100,70)
 	var w:=width-30 if mobile else width/2-19
-	var h:=51 if mobile else 67
+	var h:=(60 if category==2 else 56) if mobile else 92
 	for i in 2:
 		sections[i].visible=category==2
-		place(sections[i],16,132+i*(265 if mobile else 185),width-32,28)
+		place(sections[i],16,132+i*(304 if mobile else 235),width-32,28)
 	for i in PAGE_SIZE:
 		var r:Array=rows[i]
 		var side:=h-8

@@ -5,18 +5,41 @@ const Tiers:=preload("res://tiers.gd")
 const CREATURES:=[
 	["Charge",4,1,1,5], ["Pounce",0,2,0,4], ["Maul",6,1,1,6],
 	["Quick bite",0,1,0,3], ["Spore burst",2,0,0,4],
-	["Root lash",0,1,0,3], ["Seed volley",2,0,1,3]
+	["Root lash",0,1,0,3], ["Seed volley",2,0,1,3],
+	["Savage bite",3,2,0,5], ["Frost fang",8,2,1,6], ["Paw slam",25,2,2,7],
+	["Rock smash",50,1,5,8], ["Trample",65,3,2,9], ["Ice lance",-25,4,0,12],
+	["Avalanche",120,2,8,10], ["Stone bump",5,0,2,4], ["Ambush",4,3,0,7]
 ]
 var health:int
+var health_regen:float
+var heal_fraction:=0.0
+var max_mana:=0
+var mana:=0.0
+var mana_regen:=0.0
+var mana_cost:=0
+
+func recover(hp:int,delta:float)->int:
+	if hp<=0: return 0
+	mana=minf(max_mana,mana+mana_regen*delta)
+	if hp>=health:
+		heal_fraction=0
+		return health
+	heal_fraction+=health_regen*delta
+	var points:=floori(heal_fraction)
+	heal_fraction-=points
+	return mini(health,hp+points)
+
 var damage:int
 var hit_chance:int
-var crit_chance:int
+var crit_chance:float
+var spell_crit:=false
 var critical:=false
 var accuracy_stat:="Agility"
 var missed:=false
 const CRIT_MULTIPLIER:=1.5
 enum Type { BLUNT, EDGED, RANGED, MAGIC }
-const ATTACKS:=[Type.BLUNT,Type.EDGED,Type.BLUNT,Type.EDGED,Type.MAGIC,Type.BLUNT,Type.RANGED]
+const ATTACKS:=[Type.BLUNT,Type.EDGED,Type.BLUNT,Type.EDGED,Type.MAGIC,Type.BLUNT,Type.RANGED,
+	Type.EDGED,Type.EDGED,Type.BLUNT,Type.BLUNT,Type.BLUNT,Type.MAGIC,Type.BLUNT,Type.BLUNT,Type.EDGED]
 # Per-tier protection for heavy, medium, light and shields.
 const BLOCK:=[[1,4,4,0],[4,2,2,1],[1,1,1,4],[3,3,4,0]]
 var protection:=[0,0,0,0]
@@ -78,6 +101,7 @@ func _init(bag,kind:int=-1,level:int=1):
 	var profile=bag.profile
 	var stats:Array=profile.totals
 	health=100+roundi(8*stats[4])
+	health_regen=0.5+0.25*stats[5]+0.25*stats[4]
 	ward=stats[3]
 	damage=18
 	protection[Type.MAGIC]=ward
@@ -107,7 +131,12 @@ func _init(bag,kind:int=-1,level:int=1):
 		elif key in bag.skills.WEAPONS:
 			if key not in [25,26,27,28]: melee=true
 			var power:=roundi(stats[profile.bonus(id)[0]]*2)
-			if key in [25,26]: power+=ward
+			if key in [25,26]:
+				power+=ward
+				max_mana=50+roundi(8*stats[2]+4*stats[3])
+				mana=max_mana
+				mana_regen=2.0+0.5*stats[3]
+				mana_cost+=8 if key==25 else 12
 			var mastery:int=int(bag.skills.xp[0].get(key,0))/100
 			var rule:Array=Loadout.RULES[key]
 			var base:=Loadout.weapon_damage(id)
@@ -129,6 +158,11 @@ func _init(bag,kind:int=-1,level:int=1):
 				interval=(interval+rule[1])*0.5
 			stun=maxf(stun,rule[3])
 
+	if shield_tier:
+		# One quarter of Strength counts as Stamina for max health only.
+		var shield_hp:int=2*stats[0]
+		health_bonus+=shield_hp
+		health_notes.append("Shield +%d HP (2 per Strength)"%shield_hp)
 	health+=health_bonus
 	# The active weapon sets the accuracy attribute for the combined attack.
 	var primary:int=hands[3] if hands[3]>=0 else hands[4]
@@ -136,10 +170,12 @@ func _init(bag,kind:int=-1,level:int=1):
 	accuracy_stat="Intellect" if magic else "Agility"
 	var extra:=maxi(0,int(stats[2 if magic else 1])-1)
 	hit_chance=mini(99,95+extra)
-	crit_chance=mini(35,5+extra)
+	spell_crit=magic
+	var crit_bonus:=0.5*(maxi(0,int(stats[2])-1)+maxi(0,int(stats[3])-1)) if magic else float(extra)
+	crit_chance=minf(35.0,5.0+crit_bonus)
 	evasion=clampi(stats[1]-1+light*4-bulk*3,0,30)
 	if melee: parry=clampi(9+stats[1]-bulk*3,0,20)
-	if shield_tier: block=mini(30,12+shield_tier*2+stats[5])
+	if shield_tier: block=mini(35,17+shield_tier*2+stats[5])
 
 func defend(roll:int)->String:
 	if roll<evasion: return "Evade"
@@ -154,6 +190,7 @@ func taken(raw:int,type:int)->int:
 	return maxi(1,raw-protection[type])
 
 func hit(player:bool,rng:RandomNumberGenerator)->int:
+	if player and mana_cost>0: mana=maxf(0,mana-mana_cost)
 	avoided=""
 	critical=false
 	missed=false
@@ -162,7 +199,7 @@ func hit(player:bool,rng:RandomNumberGenerator)->int:
 		if missed:
 			avoided="Miss"
 			return 0
-		critical=rng.randi_range(0,99)<crit_chance
+		critical=rng.randi_range(0,199)<crit_chance*2
 		var amount:=maxi(1,damage-enemy_guard+rng.randi_range(0,2))
 		return roundi(amount*CRIT_MULTIPLIER) if critical else amount
 	enemy_turn+=1

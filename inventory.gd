@@ -9,11 +9,30 @@ var question:=Label.new()
 var accept:=Button.new()
 var decline:=Button.new()
 var travel_action:Callable
+var travel_fade:=ColorRect.new()
+
+func begin_travel():
+	if not travel.visible or travel_fade.visible: return
+	travel.hide()
+	fade_travel(travel_action)
+
+func fade_travel(change_scene:Callable):
+	if travel_fade.visible: return
+	travel_fade.move_to_front()
+	travel_fade.modulate.a=0.0
+	travel_fade.show()
+	var fade:=create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	fade.tween_property(travel_fade,"modulate:a",1.0,0.24)
+	fade.tween_callback(change_scene)
+	fade.tween_property(travel_fade,"modulate:a",0.0,0.34)
+	fade.tween_callback(travel_fade.hide)
 
 func setup_dialogs(town):
 	var workshop=get_node("Workshop")
-	skills.button.reparent(self,false)
-	move_child(skills.button,workshop.get_index())
+	add_child(travel_fade)
+	travel_fade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	travel_fade.color=Color("091625")
+	travel_fade.hide()
 	add_child(travel)
 	travel.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	travel.color=Color("081323ad")
@@ -49,10 +68,8 @@ func setup_dialogs(town):
 		b.position=Vector2(24 if b==decline else 188,144)
 	decline.text="Cancel"
 	decline.pressed.connect(travel.hide)
-	accept.pressed.connect(func():
-		travel.hide()
-		travel_action.call())
-	for pair in [[profile.modal,profile.frame],[skills.modal,skills.frame],[workshop.shade,workshop.panel],[travel,dialog]]:
+	accept.pressed.connect(begin_travel)
+	for pair in [[profile.modal,profile.frame],[workshop.shade,workshop.panel],[travel,dialog]]:
 		pair[0].gui_input.connect(outside_press.bind(pair[0],pair[1]))
 
 func outside_press(event:InputEvent,overlay:Control,window:Control):
@@ -179,6 +196,23 @@ func update_header():
 	if location.visible:
 		stash_tab.text=location.title+("\n" if panel.size.x<380 else "   ")+"%d/%d"%[CAPACITY-stash(location.title).count(null),CAPACITY]
 		stash_tab.queue_redraw()
+
+func style_tab(tab:Button,has_icon:=false):
+	tab.add_theme_font_override("font",location.serif)
+	tab.toggle_mode=true
+	tab.focus_mode=Control.FOCUS_NONE
+	tab.add_theme_color_override("font_pressed_color",CREAM)
+	tab.add_theme_color_override("font_color",Color("d3c5b2"))
+	for state in ["normal","hover","pressed","hover_pressed"]:
+		var active:bool=state in ["pressed","hover_pressed"]
+		var style:=box("493449" if active else ("35263a" if state=="hover" else "201928"),"edc17c" if active else "705346")
+		style.corner_radius_bottom_left=0
+		style.corner_radius_bottom_right=0
+		style.border_width_top=3 if active else 1
+		style.border_width_bottom=0 if active else 2
+		style.content_margin_left=28 if has_icon else 0
+		style.content_margin_right=0
+		tab.add_theme_stylebox_override(state,style)
 
 func draw_storage_tab(tab:Button):
 	var active:=tab.button_pressed
@@ -365,21 +399,7 @@ func _ready():
 	for tab in [bag_tab,stash_tab]:
 		panel.add_child(tab)
 		tab.draw.connect(draw_storage_tab.bind(tab))
-		tab.add_theme_font_override("font",town.serif)
-		tab.toggle_mode=true
-		tab.focus_mode=Control.FOCUS_NONE
-		tab.add_theme_color_override("font_pressed_color",CREAM)
-		tab.add_theme_color_override("font_color",Color("d3c5b2"))
-		for state in ["normal","hover","pressed","hover_pressed"]:
-			var active:bool=state in ["pressed","hover_pressed"]
-			var style:=box("493449" if active else ("35263a" if state=="hover" else "201928"),"edc17c" if active else "705346")
-			style.corner_radius_bottom_left=0
-			style.corner_radius_bottom_right=0
-			style.border_width_top=3 if active else 1
-			style.border_width_bottom=0 if active else 2
-			style.content_margin_left=28
-			style.content_margin_right=0
-			tab.add_theme_stylebox_override(state,style)
+		style_tab(tab,true)
 		tab.pressed.connect(select_storage.bind(tab==stash_tab))
 
 	bag_tab.icon_alignment=HORIZONTAL_ALIGNMENT_CENTER
@@ -481,7 +501,7 @@ func layout_shortcut(control:Button, row:int):
 	control.add_theme_constant_override("outline_size",maxi(3,roundi(px*0.34)))
 	control.add_theme_constant_override("icon_max_width",int(minf(pitch-px-14,width*0.8)))
 	control.size=Vector2(width,pitch-5)
-	control.position=Vector2(view.x-width-(10 if view.x>=600 else 3),view.y-8-pitch*(row+1))
+	control.position=Vector2(view.x-width-(10 if view.x>=600 else 3),view.y-14-pitch*(row+1))
 
 func layout():
 	var view := get_viewport().get_visible_rect().size
@@ -556,6 +576,9 @@ func toggle():
 	panel.visible=not panel.visible
 
 func _input(event):
+	if travel_fade.visible or location.board.revealing:
+		get_viewport().set_input_as_handled()
+		return
 	if quests.visible:
 		if event.is_action_pressed("ui_cancel") or (event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_Q):
 			if event.is_action_pressed("ui_cancel"): quests.back()
@@ -573,12 +596,8 @@ func _input(event):
 			get_viewport().set_input_as_handled()
 			return
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode==KEY_Q and not (skills.modal.visible or profile.modal.visible or get_node("Workshop").shade.visible):
+		if event.keycode==KEY_Q and not (profile.modal.visible or get_node("Workshop").shade.visible):
 			quests.toggle()
-		elif event.keycode==KEY_K and skills.button.visible:
-			skills.toggle()
-		elif event.keycode==KEY_ESCAPE and skills.modal.visible:
-			skills.toggle()
 		elif event.keycode==KEY_P and profile.visible:
 			profile.toggle()
 		elif event.keycode==KEY_ESCAPE and profile.modal.visible:

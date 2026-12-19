@@ -71,3 +71,43 @@ func _draw():
 	if emblem:
 		draw_texture_rect(emblem,Rect2(14,(h-38)/2,38,38),false)
 
+
+const PAGE_BLUE:="203c50"
+const TAB_EDGE:="7ba6bc"
+
+static func add_tab_body(panel:Panel,top:int):
+	var body:=Panel.new()
+	body.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	panel.add_child(body)
+	panel.move_child(body,0)
+	body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	body.offset_top=top
+	body.offset_left=1
+	body.offset_right=-1
+	body.offset_bottom=-1
+	var style:=StyleBoxFlat.new()
+	style.bg_color=Color(PAGE_BLUE)
+	style.corner_radius_bottom_left=15
+	style.corner_radius_bottom_right=15
+	style.border_color=Color(TAB_EDGE)
+	style.border_width_top=2
+	body.add_theme_stylebox_override("panel",style)
+
+static func style_page_tab(tab:Button,font:Font):
+	tab.add_theme_font_override("font",font)
+	tab.toggle_mode=true
+	tab.focus_mode=Control.FOCUS_NONE
+	tab.mouse_default_cursor_shape=Control.CURSOR_POINTING_HAND
+	for state in ["normal","hover","pressed","hover_pressed"]:
+		var active:bool=state in ["pressed","hover_pressed"]
+		var style:=StyleBoxFlat.new()
+		style.bg_color=Color(PAGE_BLUE if active else ("1d3548" if state=="hover" else "101e2b"))
+		style.border_color=Color(TAB_EDGE if active else "415c70")
+		style.corner_radius_top_left=8
+		style.corner_radius_top_right=8
+		style.border_width_top=2 if active else 1
+		style.border_width_left=1
+		style.border_width_right=1
+		tab.add_theme_stylebox_override(state,style)
+		var key:String="font_color" if state=="normal" else "font_"+state+"_color"
+		tab.add_theme_color_override(key,Color("ffda93" if active else ("eef7ff" if state=="hover" else "b2c9d7")))

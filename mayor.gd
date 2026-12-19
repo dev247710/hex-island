@@ -8,6 +8,32 @@ const PAGES = [
 	"Strange things are happening all over the world. Even our mushrooms have started biting! I wish I knew what lies ahead.",
 	"I’d like to make sure everyone here is safe. Could you help us gather a few supplies for Millbrook’s defenses?"
 ]
+const OAK_PAGES = [
+	"Welcome to Oakwell! I’m Rowan, the mayor. I’d offer you a quieter welcome, but it’s been a strange few days.",
+	"Last night we heard a crack like thunder. By dawn, something had torn the bridge clean away. Now there’s no way north to Frostpeak.",
+	"Will you help us rebuild?"
+]
+const FROST_PAGES = [
+	"Are you the one responsible for repairing the bridge?",
+	"We could use more people like you around here. Could you help us out with a little more?"
+]
+var pages:Array=PAGES
+var mayor_name:="Mayor Alder"
+var sheet:Texture2D=SHEET
+var double_blink:=false
+
+func _init(intro:String="mayor_welcome"):
+	match intro:
+		"oakwell_welcome":
+			pages=OAK_PAGES
+			mayor_name="Mayor Rowan"
+			sheet=preload("res://rowan.png")
+		"frostpeak_welcome":
+			pages=FROST_PAGES
+			mayor_name="Mayor Elin"
+			sheet=preload("res://elin.png")
+			double_blink=true
+
 var page := 0
 var page_start := 0.0
 var elapsed := 0.0
@@ -27,22 +53,26 @@ func _ready():
 	add_child(dim)
 	dim.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	var atlas:=AtlasTexture.new()
-	atlas.atlas=SHEET
-	atlas.region=Rect2(0,0,724,724)
+	atlas.atlas=sheet
+	atlas.region=Rect2(0,0,sheet.get_height(),sheet.get_height())
 	actor.texture=atlas
 	actor.texture_filter=TEXTURE_FILTER_LINEAR
 	actor.expand_mode=TextureRect.EXPAND_IGNORE_SIZE
 	expression.shader=preload("res://mayor.gdshader")
+	if pages==OAK_PAGES:
+		set_eyes(Vector4(458,199,42,26),Vector4(549,185,32,24),Vector2(889,0))
+	elif pages==FROST_PAGES:
+		set_eyes(Vector4(431,245,53,30),Vector4(524,204,34,33),Vector2(887,0))
 	actor.material=expression
 	actor.show_behind_parent=true
 	add_child(actor)
 	var serif := SystemFont.new()
 	serif.font_names = PackedStringArray(["Georgia","Times New Roman","serif"])
 	serif.font_weight = 700
-	title.text = "Mayor Alder"
+	title.text = mayor_name
 	title.add_theme_font_override("font",serif)
 	title.add_theme_color_override("font_color",GOLD)
-	words.text = PAGES[page]
+	words.text = pages[page]
 	words.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	words.add_theme_color_override("font_color",Color("fff6de"))
 	words.visible_characters = 0
@@ -72,12 +102,12 @@ func _unhandled_key_input(event):
 		advance()
 
 func advance():
-	if page == PAGES.size()-1:
+	if page == pages.size()-1:
 		finished.emit()
 		return
 	page += 1
 	page_start = elapsed
-	words.text = PAGES[page]
+	words.text = pages[page]
 	words.visible_characters = 0
 
 func layout():
@@ -92,7 +122,7 @@ func layout():
 	var inset := 18 if w < 420 else 28
 	words.size.x = w-inset*2
 	var body_height := 0.0
-	for line in PAGES:
+	for line in pages:
 		body_height = maxf(body_height,words.get_theme_font("font").get_multiline_string_size(line,HORIZONTAL_ALIGNMENT_LEFT,words.size.x,font_size).y + 12)
 	var ph := body_height + font_size + 118
 	var bottom := size.y - minf(margin,32)
@@ -109,11 +139,23 @@ func layout():
 	next.position = panel.end - Vector2(126+inset,58)
 	queue_redraw()
 
+func set_eyes(left:Vector4,right:Vector4,offset:Vector2):
+	expression.set_shader_parameter("left_eye",left)
+	expression.set_shader_parameter("right_eye",right)
+	expression.set_shader_parameter("closed_offset",offset)
+
+func blink_amount(phase:float)->float:
+	return smoothstep(0.0,0.075,phase)*(1.0-smoothstep(0.115,0.23,phase))
+
 func _process(delta):
 	elapsed += delta
 	words.visible_characters = mini(words.text.length(),int((elapsed-page_start)*29))
 	var phase:=fmod(elapsed+1.9,3.6)
-	var blink:=smoothstep(0.0,0.075,phase)*(1.0-smoothstep(0.115,0.23,phase))
+	var blink:=blink_amount(phase)
+	if double_blink:
+		# Every other blink gets a quicker second beat.
+		var second:=fmod(elapsed+1.9,7.2)-3.92
+		blink=maxf(blink,blink_amount(second*1.18))
 	expression.set_shader_parameter("blink",blink)
 
 func _draw():

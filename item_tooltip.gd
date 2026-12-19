@@ -8,6 +8,7 @@ const MUTED:=Color("becfdb")
 const GOLD:=Color("f0c782")
 var lines:Array=[]
 var y:=0
+var bonus_width:=0.0
 
 func _ready():
 	mouse_filter=MOUSE_FILTER_IGNORE
@@ -42,9 +43,15 @@ func pair(left:String,right:String,ink:Color):
 	lines.append([left,y+px,ink,px,right])
 	y+=px+6
 
+func bonus_line(amount:String,description:String,ink:Color):
+	bonus_width=maxf(bonus_width,ThemeDB.fallback_font.get_string_size(amount,0,-1,14).x)
+	lines.append([amount,y+14,ink,14,description,"bonus"])
+	y+=20
+
 func populate(bag,id:int,roll:int=-1,equipped:int=-1,count:int=1):
 	var p=bag.profile
 	lines.clear()
+	bonus_width=0
 	y=10
 	size.x=minf(286,get_viewport_rect().size.x-12)
 	if id<0:
@@ -73,8 +80,7 @@ func populate(bag,id:int,roll:int=-1,equipped:int=-1,count:int=1):
 				var base:=roundi(Loadout.weapon_damage(id))
 				pair("%d–%d damage"%[base,base+2],String.num(Loadout.RULES[key][1],2)+" speed",CREAM)
 			for effect in p.effects(id,roll):
-				line("+%s %s"%[effect[1],p.STATS[effect[0]]],Color("95e3be"))
-			if key==21: line("25% Strength to Stamina",MUTED)
+				bonus_line("+%s"%effect[1],p.STATS[effect[0]],Color("95e3be"))
 		y+=6
 		line("Tier %d"%Tiers.tier_of(id),MUTED,13)
 		var price:=Tiers.sell_price(id,roll)
@@ -85,6 +91,10 @@ func populate(bag,id:int,roll:int=-1,equipped:int=-1,count:int=1):
 
 func _draw():
 	for row in lines:
+		if row.size()==6 and row[5]=="bonus":
+			draw_string(ThemeDB.fallback_font,Vector2(14,row[1]),row[0],HORIZONTAL_ALIGNMENT_RIGHT,bonus_width,row[3],row[2])
+			draw_string(ThemeDB.fallback_font,Vector2(14+bonus_width+7,row[1]),row[4],HORIZONTAL_ALIGNMENT_LEFT,-1,row[3],row[2])
+			continue
 		draw_string(ThemeDB.fallback_font,Vector2(14,row[1]),row[0],HORIZONTAL_ALIGNMENT_LEFT,-1,row[3],row[2])
 		if row.size()==5:
 			draw_string(ThemeDB.fallback_font,Vector2(14,row[1]),row[4],HORIZONTAL_ALIGNMENT_RIGHT,size.x-28,row[3],row[2])

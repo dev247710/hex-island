@@ -3,7 +3,9 @@ extends RefCounted
 # Transparent equipment sheets use the base atlas dimensions and registration.
 # Rows: southeast, east, northeast. Columns: idle, contact, extended stride.
 enum Slot { LEGS, CHEST, CLOAK, HEAD }
-const BASE := preload("res://traveler.png")
+var female:=false
+const FEMALE:=preload("res://walk_female.png")
+const BASE:=preload("res://walk_male.png")
 const HATS := preload("res://headgear.png")
 const STARTER_HATS := preload("res://starter_headgear.png")
 const STARTER_ICONS := preload("res://starter_icons.png")
@@ -174,7 +176,7 @@ func draw_piece(canvas:CanvasItem,slot:int,row:int,column:int,top:float,walking:
 
 func base_slice(canvas:CanvasItem,origin:Vector2,top:float,start:int,end:int,left:=0,right:=368):
 	var region := Rect2(origin+Vector2(left,start),Vector2(right-left,end-start))
-	canvas.draw_texture_rect_region(BASE,Rect2(Vector2(-23+left/8.0,top+start/8.0),region.size/8.0),region)
+	canvas.draw_texture_rect_region(FEMALE if female else BASE,Rect2(Vector2(-23+left/8.0,top+start/8.0),region.size/8.0),region)
 
 func equip(slot:Slot, sheet:Texture2D) -> bool:
 	if sheet and sheet.get_size()!=BASE.get_size(): return false
@@ -273,16 +275,15 @@ func draw_headgear(canvas:CanvasItem, row:int, top:float, behind:bool):
 		uv[i] /= hats.get_size()
 	canvas.draw_polygon(points,PackedColorArray([tint]),uv,hats)
 
-func paint(canvas:CanvasItem, anchor:Vector2, scale_factor:float, moving:bool, phase:float, clock:float, direction:Vector2 = Vector2.ZERO):
+func paint(canvas:CanvasItem, anchor:Vector2, scale_factor:float, moving:bool, phase:float, _clock:float, direction:Vector2 = Vector2.ZERO):
 	if direction==Vector2.ZERO: direction = facing
 	var row := 1 if direction.y==0 else (2 if direction.y<0 else 0)
 	var column := 0
-	var rise := sin(clock*3)*0.55
 	if moving:
-		column = [0,1,2,1][mini(int(phase*4),3)]
-		rise = 2.8*sin(phase*PI)
-	var source := Rect2(CENTERS[column]-184,FEET[row]-401,368,406)
-	var target := Rect2(-23,10-rise-50.125,46,50.75)
+		column = [0,1,0,2][mini(int(phase*4),3)]
+	var offset:=Vector2(0,[6,2,1][row]) if female else Vector2.ZERO
+	var source := Rect2(Vector2(CENTERS[column]-184,FEET[row]-401)+offset,Vector2(368,406))
+	var target := Rect2(-23,-40.125,46,50.75)
 	var flip := -1.0 if direction.x<0 else 1.0
 	canvas.draw_set_transform(anchor,0,Vector2(flip,1)*scale_factor)
 	if row!=2 and equipment[Slot.CLOAK]:

@@ -9,12 +9,32 @@ const PAIRS:=[
 ]
 const RARITY:=["Common","Uncommon","Rare","Epic","Legendary"]
 const COLORS:=["fff2ce","86eca5","80caff","d0a2ff","ffbd55"]
-const CUTOFFS:=[55,82,94,99,100]
+# Integer basis points keep the preview and the random draw identical.
+const BASE_ODDS:=[8000,1500,400,90,10]
+const MAX_BONUS_LEVELS:=40
+const CRAFT_STEP:=50
+const COMBAT_STEP:=25
 
-static func generate()->int:
-	var chance:=randi_range(0,99)
+static func quality(skills,id:int)->Dictionary:
+	var key:int=id%skills.Tiers.STRIDE
+	var use_key:int=skills.ARMOR[(key-8)/3] if key<17 else key
+	var craft:int=skills.skill_level(1,key)
+	var combat:int=skills.skill_level(0,use_key) if use_key in skills.COMBAT else 0
+	var craft_bonus:=mini(craft-1,MAX_BONUS_LEVELS)*CRAFT_STEP
+	var combat_bonus:=clampi(combat-1,0,MAX_BONUS_LEVELS)*COMBAT_STEP
+	var steps:=(craft_bonus+combat_bonus)/25
+	var odds:=BASE_ODDS.duplicate()
+	# Split each 0.25 percentage point across the four higher rarities.
+	for i in 5: odds[i]+=steps*[-25,15,7,2,1][i]
+	return {odds=odds,craft=craft,combat=combat,craft_bonus=craft_bonus,combat_bonus=combat_bonus,
+		craft_name=skills.skill_name(key,1),combat_name=skills.skill_name(use_key,0) if combat else ""}
+
+static func generate(odds:Array=BASE_ODDS)->int:
+	var chance:=randi_range(0,9999)
 	var grade:=0
-	while chance>=CUTOFFS[grade]: grade+=1
+	while chance>=odds[grade]:
+		chance-=odds[grade]
+		grade+=1
 	return grade*PAIRS.size()+randi_range(0,PAIRS.size()-1)
 
 static func grade_of(roll:int)->int:

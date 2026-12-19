@@ -2,6 +2,13 @@ extends Control
 
 # Output IDs follow the shared inventory catalog. Costs are per finished item.
 const Tiers := preload("res://tiers.gd")
+const Stars:=preload("res://constellations.gd")
+var rates:=Panel.new()
+var rate_labels:Array[Label]=[]
+var help:Button
+var breakdown:=Panel.new()
+var percentages:Array[Label]=[]
+var reasons:Array[Label]=[]
 var tier:=1
 var tier_label:=Label.new()
 var arrows: Array[Button]=[]
@@ -35,8 +42,8 @@ var group := 0
 var output := 4
 var narrow := false
 const CRAFT_SECONDS := 15.0
-const REFINE_SECONDS := 1.0
-const RAW_PER_MATERIAL := 3
+const REFINE_SECONDS := 3.0
+const RAW_PER_MATERIAL := 2
 class TownQueue:
 	var jobs:Array[Dictionary]=[]
 	var refunds:Array[Dictionary]=[]
@@ -113,7 +120,7 @@ func _ready():
 		for i in 4: RECIPES[base+4+i]={base+i:RAW_PER_MATERIAL}
 		for piece in 9:
 			var mat:int=base+[5,7,6][piece/3]
-			RECIPES[base+8+piece]={mat:[2,4,3][piece%3]}
+			RECIPES[base+8+piece]={mat:Tiers.armor_material_count(level,piece)}
 	mouse_filter=Control.MOUSE_FILTER_IGNORE
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	entry=add_button(self,"Craft",open.bind(1))
@@ -180,6 +187,7 @@ func _ready():
 	progress.show_percentage=false
 	progress.max_value=CRAFT_SECONDS
 	progress.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	setup_quality()
 	panel.add_child(queue_view)
 	queue_view.add_theme_stylebox_override("panel",bag.box("302239","302239"))
 	queue_view.hide()
@@ -197,6 +205,79 @@ func _ready():
 	resized.connect(layout)
 	sync()
 	layout()
+
+func setup_quality():
+	panel.add_child(rates)
+	rates.add_theme_stylebox_override("panel",bag.box("11232e","39525e"))
+	for i in 5:
+		var label:=Label.new()
+		rates.add_child(label)
+		label.add_theme_color_override("font_color",Color(Stars.COLORS[i]))
+		label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+		label.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		rate_labels.append(label)
+	help=add_button(rates,"?",func(): pass)
+	help.toggle_mode=true
+	help.toggled.connect(breakdown.set_visible)
+	skin(help,"294453","b49863","375868","ffdf93")
+	help.mouse_entered.connect(func(): breakdown.show())
+	help.mouse_exited.connect(func():
+		if not help.button_pressed: breakdown.hide())
+	panel.add_child(breakdown)
+	breakdown.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	breakdown.add_theme_stylebox_override("panel",bag.box("10202c","dcba75"))
+	breakdown.hide()
+	quality_label(14,9,14,bag.CREAM).text="Rarity Bonus"
+	for i in 4:
+		var y:=35+i*21+(6 if i==3 else 0)
+		var amount:=quality_label(8,y,13,bag.GOLD if i==3 else Color("94e5ce"))
+		amount.size.x=52
+		amount.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+		percentages.append(amount)
+		reasons.append(quality_label(68,y,13,bag.GOLD if i==3 else bag.CREAM))
+	var rule:=ColorRect.new()
+	rule.color=Color("45606c")
+	rule.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	breakdown.add_child(rule)
+	rule.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	rule.offset_left=14
+	rule.offset_right=-14
+	rule.offset_top=100
+	rule.offset_bottom=101
+	quality_label(14,130,12,Color("bdd0d7")).text="Only the first %d level gains count per skill."%Stars.MAX_BONUS_LEVELS
+	quality_label(14,148,12,Color("bdd0d7")).text="Higher rarity boosts both attributes."
+
+func quality_label(x:int,y:int,px:int,ink:Color)->Label:
+	var label:=Label.new()
+	label.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	label.position=Vector2(x,y)
+	label.add_theme_font_size_override("font_size",px)
+	label.add_theme_color_override("font_color",ink)
+	breakdown.add_child(label)
+	return label
+
+func close_quality():
+	help.set_pressed_no_signal(false)
+	breakdown.hide()
+
+func percent(points:int)->String:
+	return String.num(points/100.0,2)+"%"
+
+func update_quality():
+	rates.visible=group>0
+	if not rates.visible: return
+	var q:=Stars.quality(bag.skills,output)
+	for i in 5:
+		rate_labels[i].text=Stars.RARITY[i]+"\n"+percent(q.odds[i])
+	percentages[0].text=percent(10000-Stars.BASE_ODDS[0])
+	percentages[1].text="+"+percent(q.craft_bonus)
+	percentages[2].text="+"+percent(q.combat_bonus)
+	percentages[3].text=percent(10000-q.odds[0])
+	reasons[0].text="Base chance"
+	reasons[1].text="%s crafting level %d"%[q.craft_name,q.craft]
+	reasons[2].text="%s combat level %d"%[q.combat_name,q.combat] if q.combat else "No matching combat skill"
+	reasons[3].text="Total chance"
 
 func setup_tracker():
 	add_child(tracker)
@@ -297,6 +378,7 @@ func choose_group(index:int):
 	layout()
 
 func choose(index:int):
+	close_quality()
 	output=GROUPS[group][index]
 	quantity.value=1
 	for i in choices.size(): choices[i].set_pressed_no_signal(i==index)
@@ -311,18 +393,47 @@ var refunds:Array[Dictionary]:
 func select_all():
 	quantity.value=quantity.max_value
 
-func batch_limit() -> int:
+# Forecast only. The actual payment still happens in start_next, one unit at a time.
+# Other towns can draw on the shared bag, but their stash and output stay local.
+func available_stock()->Dictionary:
+	var carried:={}
+	for stack in bag.slots:
+		if stack: carried[stack.id]=carried.get(stack.id,0)+stack.count
+	var places:=queues.keys()
+	places.erase(town.title)
+	places.append(town.title)
+	for place in places:
+		var local:={}
+		for stack in bag.stash(place):
+			if stack: local[stack.id]=local.get(stack.id,0)+stack.count
+		var q:TownQueue=queues.get(place)
+		if q:
+			for job in q.jobs:
+				# The first unit of the active batch has already been deducted.
+				var paid:=int(job.has("paid"))
+				var units:int=job.remaining-paid
+				var recipe:Dictionary=RECIPES[job.id]
+				for id in recipe:
+					var stock:int=local.get(id,0)+carried.get(id,0)
+					units=mini(units,floori(float(stock)/recipe[id]))
+				for id in recipe:
+					var cost:int=recipe[id]*units
+					var from_stash:=mini(local.get(id,0),cost)
+					local[id]=local.get(id,0)-from_stash
+					carried[id]=carried.get(id,0)-(cost-from_stash)
+				if bag.item_type(job.id)=="Material":
+					local[job.id]=local.get(job.id,0)+paid+units
+		if place==town.title:
+			for id in local: carried[id]=carried.get(id,0)+local[id]
+	return carried
+
+func batch_limit(stock:Dictionary=available_stock()) -> int:
 	var limit:=2147483647
 	for id in RECIPES[output]:
-		var stock:int=bag.stock(id,town.title)
-		# Queued refining can supply later crafts. Recheck each unit when it starts.
-		if group!=0:
-			for job in jobs:
-				if job.place==town.title and job.id==id: stock+=job.remaining
-		limit=mini(limit,floori(float(stock)/RECIPES[output][id]))
+		limit=mini(limit,floori(float(stock.get(id,0))/RECIPES[output][id]))
 	return limit
 
-func update_amount(value:float):
+func update_amount(value:float,stock:Dictionary=available_stock()):
 	var recipe:Dictionary=RECIPES[output]
 	var verb:="Refine" if group==0 else ("Craft" if jobs.is_empty() else "Queue")
 	var duration:=REFINE_SECONDS if group==0 else CRAFT_SECONDS
@@ -333,15 +444,18 @@ func update_amount(value:float):
 		var label:Label=ingredients[i][1]
 		label.text=bag.NAMES[id]
 		label=ingredients[i][2]
-		label.text="%d / %d"%[bag.stock(id,town.title),needed]
-		label.add_theme_color_override("font_color",Color("bde9a8") if bag.stock(id,town.title)>=needed else Color("ffb39f"))
+		var available:int=stock.get(id,0)
+		label.text="%d / %d"%[available,needed]
+		label.tooltip_text="Available after queued jobs / needed"
+		label.add_theme_color_override("font_color",Color("bde9a8") if available>=needed else Color("ffb39f"))
 
-func problem() -> String:
-	if group==0: return bag.exchange(town.title,RECIPES[output])
-	if not jobs.is_empty(): return ""
-	return bag.exchange(town.title,RECIPES[output])
+func problem(stock:Dictionary=available_stock()) -> String:
+	for id in RECIPES[output]:
+		if stock.get(id,0)<RECIPES[output][id]: return "Need more "+bag.NAMES[id].to_lower()
+	return ""
 
 func refresh():
+	update_quality()
 	var kind:String=bag.item_type(output)
 	if group==1: kind=["Heavy","Medium","Light"][(output-Tiers.base(tier)-8)/3]+" Armor"
 	grade.text="Tier %d  ·  %s  ·  Owned %d"%[Tiers.tier_of(output),kind,bag.stock(output,town.title)]
@@ -359,21 +473,25 @@ func refresh():
 		if not icon.visible: continue
 		var id:int=recipe.keys()[i]
 		icon.texture=bag.item_icon(id)
-	status.text=problem()
-	var limit:=batch_limit()
+	var stock:=available_stock()
+	status.text=problem(stock)
+	var limit:=batch_limit(stock)
 	quantity.max_value=maxi(1,limit)
 	quantity.editable=limit>0
 	all_button.disabled=limit==0
-	update_amount(quantity.value)
+	update_amount(quantity.value,stock)
 	update_timer()
-	make.disabled=not problem().is_empty()
+	make.disabled=limit==0
 	status.add_theme_color_override("font_color",Color("ffb39f"))
 
 func produce():
 	if not visible or not shade.visible: return
-	if queue_view.visible or not problem().is_empty(): return
+	if queue_view.visible: return
 	if quantity.get_line_edit().has_focus(): quantity.apply()
 	var count:=int(quantity.value)
+	if count<1 or count>batch_limit():
+		refresh()
+		return
 	quantity.value=1
 	jobs.append({"place":town.title,"id":output,"remaining":count})
 	if jobs.size()==1: start_next()
@@ -386,6 +504,7 @@ func job_seconds(q:TownQueue=local_queue) -> float:
 	return CRAFT_SECONDS
 
 func toggle_queue():
+	close_quality()
 	queue_view.visible=not queue_view.visible
 	heading.text="Craft queue" if queue_view.visible else "Workshop"
 	if queue_view.visible:
@@ -513,7 +632,7 @@ func advance(q:TownQueue,delta:float,changed:bool):
 		return
 	var job:=q.jobs[0]
 	var id:int=job.id
-	if id%Tiers.STRIDE>=8 and not job.has("roll"): job.roll=bag.profile.Stars.generate()
+	if id%Tiers.STRIDE>=8 and not job.has("roll"): job.roll=Stars.generate(Stars.quality(bag.skills,id).odds)
 	q.waiting=not bag.put(bag.stash(job.place),id,1,job.get("roll",-1))
 	if q.waiting:
 		bag.save_inventory()
@@ -525,6 +644,7 @@ func advance(q:TownQueue,delta:float,changed:bool):
 	start_next(q)
 	bag.refresh()
 	bag.skills.crafted(id)
+	if shade.visible: update_quality()
 	bag.quests.record_workshop_output(id)
 	if q==local_queue and not status.text.begins_with("Skipped"):
 		status.text="+1 %s → %s stash"%[crafted_name,job.place]
@@ -532,9 +652,10 @@ func advance(q:TownQueue,delta:float,changed:bool):
 
 func layout():
 	if not entry or not make: return
-	bag.layout_shortcut(entry,3)
+	bag.layout_shortcut(entry,2)
 	narrow=size.x<615 and size.y>=480
 	var design:=Vector2(380,740) if narrow else Vector2(802,608)
+	if group>0: design.y+=52
 	var factor:=minf(1.16,minf((size.x-14)/design.x,(size.y-14)/design.y))
 	panel.size=design
 	panel.scale=Vector2.ONE*factor
@@ -548,8 +669,8 @@ func layout():
 	place(location,edge+59,38,width-132,19)
 	var step:float=(width-edge*2)/4
 	for i in tabs.size():
-		tabs[i].add_theme_font_size_override("font_size",13 if narrow else 16)
-		place(tabs[i],edge+i*step,69,step,41)
+		tabs[i].add_theme_font_size_override("font_size",12 if narrow else 16)
+		place(tabs[i],edge+i*step,69,step-2,41 if i==group else 39)
 	var x:=190 if narrow else 205
 	var span:=348 if narrow else 360
 	place(tier_label,x-127,119,254,36)
@@ -581,6 +702,17 @@ func layout():
 	place(grade,product.position.x,product.position.y+31,product.size.x,21)
 	place(weapon_stats,grade.position.x,grade.position.y+20,grade.size.x,19)
 	var line:=top+87 if narrow else top+207
+	if group>0:
+		place(rates,left+7,line,w-14,46)
+		var x_rate:=3.0
+		for i in 5:
+			var col_width:float=[0.20,0.26,0.15,0.13,0.26][i]*(w-56)
+			rate_labels[i].add_theme_font_size_override("font_size",11 if narrow else 12)
+			place(rate_labels[i],x_rate,0,col_width,46)
+			x_rate+=col_width
+		place(help,w-51,7,32,32)
+		place(breakdown,left+7,line-178,w-14,174)
+		line+=52
 	place(required,left+18,line,w-36,19)
 	place(stock,left+18,line,w-36,19)
 	for i in 2:
@@ -650,14 +782,8 @@ func decorate():
 		skin(b,"203644","344b58","355364","f4e9ce")
 	for b in arrows: b.add_theme_font_size_override("font_size",23)
 	panel.get_node("Close").add_theme_font_size_override("font_size",22)
-	for b in tabs:
-		skin(b,"101c26","101c26","233847","b8ced7")
-		for state in ["pressed","hover_pressed"]:
-			var active=bag.box("233847","efbe73")
-			active.set_border_width_all(0)
-			active.border_width_bottom=3
-			b.add_theme_stylebox_override(state,active)
-			b.add_theme_color_override("font_"+state+"_color",Color("ffda94"))
+	preload("res://window_header.gd").add_tab_body(panel,108)
+	for b in tabs: preload("res://window_header.gd").style_page_tab(b,town.serif)
 	for b in choices:
 		skin(b,"1e323f","354c59","314b58","ffffff")
 		var selected=bag.box("474035","ffd480")

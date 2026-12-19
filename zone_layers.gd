@@ -39,7 +39,7 @@ class Layer:
 		for target in owners.keys():
 			if owners[target]==player: owners.erase(target)
 
-func join(hex:int,player:String,level:int)->Layer:
+func join(hex:int,player:String,level:int,population:int=0)->Layer:
 	if membership.has(player):
 		if membership[player].hex==hex: return membership[player]
 		leave(player)
@@ -54,7 +54,7 @@ func join(hex:int,player:String,level:int)->Layer:
 		sequence+=1
 		active.id=sequence
 		active.hex=hex
-		active.levels.resize(randi_range(4,5))
+		active.levels.resize(population if population>0 else randi_range(4,5))
 		active.levels.fill(level)
 		for i in active.levels.size(): active.mob_ids.append("mob_"+str(i))
 		active.levels[randi_range(0,active.levels.size()-1)]+=1

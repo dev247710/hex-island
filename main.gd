@@ -54,6 +54,8 @@ const CARAVAN_HEX := 171
 const ROCKFALL_HEX := 264
 const SHORE_ROCKS := 194
 const PUMPKIN_HEX := 203
+const FROST_ORB_HEX := 56
+const FROST_ORB := preload("res://frost_orb.png")
 const OBSTACLES := preload("res://obstacles.png")
 # Tight atlas regions, with transparent gutters for mipmapped rendering.
 const OBSTACLE_REGIONS := [
@@ -84,9 +86,41 @@ func clear_pumpkin():
 	pumpkin_cleared = true
 	refresh_obstacles()
 
-func repair_bridge():
+var reveal_pending:=false
+var revealing:=false
+var reveal_focus:=0.0
+var dust_phase:=-1.0
+
+func repair_bridge(animate_on_exit:=false):
+	if bridge_repaired: return
 	bridge_repaired = true
+	reveal_pending=animate_on_exit
 	refresh_obstacles()
+
+func show_bridge_repair():
+	if not reveal_pending or revealing: return
+	revealing=true
+	pointer=Vector2.INF
+	var shot:=create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	shot.tween_interval(0.38)
+	shot.tween_property(self,"reveal_focus",1.0,0.88)
+	shot.tween_interval(0.48)
+	shot.tween_method(rebuild_crossing,0.0,1.0,0.86).set_trans(Tween.TRANS_LINEAR)
+	shot.tween_interval(0.72)
+	shot.tween_property(self,"reveal_focus",0.0,0.82)
+	shot.tween_callback(end_bridge_repair)
+
+func rebuild_crossing(amount:float):
+	dust_phase=amount
+	if amount>=0.32 and reveal_pending:
+		reveal_pending=false
+		details.queue_redraw()
+
+func end_bridge_repair():
+	dust_phase=-1.0
+	revealing=false
+	town_labels.clear()
+	layout()
 
 func clear_caravan():
 	caravan_cleared = true
@@ -251,9 +285,15 @@ func layout():
 	var overview := minf(view.x/2160.0,view.y/2248.0)
 	var close := maxf(view.x,view.y)/930.0
 	close = minf(close,minf(view.x/490.0,view.y/400.0))
-	scale_board = maxf(overview,close*zoom_factor)
-	zoom_factor = scale_board/close
+	var normal:=maxf(overview,close*zoom_factor)
+	zoom_factor = normal/close
+	scale_board=normal
 	focus = player_point()
+	if revealing:
+		var closeup:=maxf(normal,minf(view.x,view.y)/265.0)
+		scale_board=lerpf(normal,closeup,reveal_focus)
+		var limit:=(Vector2(1080,1124)-view/(2*normal)).max(Vector2.ZERO)
+		focus=focus.clamp(-limit,limit).lerp(pos(tile_numbers.find_key(BRIDGE)),reveal_focus)
 	board.scale = Vector2.ONE*scale_board
 	sea.queue_redraw()
 	update_view()
@@ -265,7 +305,8 @@ func player_point() -> Vector2:
 func update_view():
 	var view := get_viewport_rect().size.max(Vector2.ONE)
 	var limit := (Vector2(1080,1124)-view/(2*scale_board)).max(Vector2.ZERO)
-	var next_center := view/2-focus.clamp(-limit,limit)*scale_board
+	var target:=focus if revealing else focus.clamp(-limit,limit)
+	var next_center := view/2-target*scale_board
 	if center!=next_center: sea.queue_redraw()
 	center = next_center
 	board.position = center
@@ -303,12 +344,18 @@ func pick(screen:Vector2) -> Vector2i:
 			return cell
 	return NONE
 
+func is_zone(cell:Vector2i)->bool:
+	if trail_cells.has(cell) or not walkable(cell): return false
+	var id:int=tile_numbers[cell]
+	return not VILLAGES.has(id) and id not in [BRIDGE,CHANNEL_BRIDGE,SLIME_BRIDGE]
+
 func walkable(cell:Vector2i, laying_road := false) -> bool:
 	if not cells.has(cell): return false
 	var id:int = tile_numbers[cell]
 	if not laying_road:
 		if id==CARAVAN_HEX and not caravan_cleared: return false
 		if id==PUMPKIN_HEX and not pumpkin_cleared: return false
+		if id==FROST_ORB_HEX: return false
 		if id==BRIDGE and not bridge_repaired: return false
 		if not fog_lifted and id in FOG: return false
 		if id==SHORE_ROCKS and not shore_rocks_cleared: return false
@@ -323,6 +370,29 @@ func bridge_edge(a:Vector2i,b:Vector2i) -> bool:
 	if tile_numbers[a]==CHANNEL_BRIDGE: return tile_numbers[b] in [388,390]
 	if tile_numbers[b]==CHANNEL_BRIDGE: return tile_numbers[a] in [388,390]
 	return true
+
+# Search by hex distance along walkable paths. Only the destination is needed.
+func nearest_village(start:Vector2i)->int:
+	var seen:={start:true}
+	var frontier:Array[Vector2i]=[start]
+	while not frontier.is_empty():
+		var next:Array[Vector2i]=[]
+		var found:={}
+		for cell in frontier:
+			var side:=cell.y&1
+			for delta in [Vector2i.LEFT,Vector2i.RIGHT,Vector2i(side-1,-1),Vector2i(side,-1),Vector2i(side-1,1),Vector2i(side,1)]:
+				var neighbor:Vector2i=cell+delta
+				if seen.has(neighbor) or not walkable(neighbor) or not bridge_edge(cell,neighbor): continue
+				seen[neighbor]=true
+				var id:int=tile_numbers[neighbor]
+				if VILLAGES.has(id): found[id]=true
+				else: next.append(neighbor)
+		# Keep the original village order when multiple towns are equally close.
+		if not found.is_empty():
+			for id in VILLAGES:
+				if found.has(id): return id
+		frontier=next
+	return -1
 
 func path(start:Vector2i,target:Vector2i,laying_road := false) -> Array[Vector2i]:
 	var result:Array[Vector2i] = []
@@ -371,6 +441,7 @@ func move_to(target:Vector2i):
 		route.push_front(next)
 
 func _unhandled_input(event):
+	if revealing: return
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode==KEY_N:
 		numbered = not numbered
 		return
@@ -390,6 +461,9 @@ func step_duration(a:Vector2i,b:Vector2i) -> float:
 
 func _process(delta):
 	clock += delta
+	if revealing:
+		layout()
+		return
 	var remaining:float = delta
 	while remaining>0 and not route.is_empty():
 		traveler.facing = pos(route[0])-pos(current)
@@ -503,6 +577,10 @@ func landscape(cell:Vector2i):
 	var id:int = tile_numbers[cell]
 	if id in RIVER or id in SLIME_RIVER or id in IRON_FENCE or id==IRON_GATE or VILLAGES.has(id): return
 	var kind:String=cells[cell]
+	if id==FROST_ORB_HEX:
+		oval(p+Vector2(0,26),Vector2(34,9),Color("25235066"),details)
+		details.draw_texture_rect(FROST_ORB,Rect2(p-Vector2(42,54),Vector2(84,84)),false)
+		return
 	var mountain := -1
 	if id in RIDGE: mountain=5 if kind in ["s","n"] else 4
 	elif id in VIOLET_RIDGE: mountain=6
@@ -853,7 +931,7 @@ func draw_crossing(id:int):
 	var across := along.orthogonal()
 	var ink := Color("43231d")
 	var stride := 2*span/count
-	if id==BRIDGE and not bridge_repaired:
+	if id==BRIDGE and (not bridge_repaired or reveal_pending):
 		draw_obstacle(4,p,53)
 		return
 	rng.seed=id
@@ -906,6 +984,24 @@ func draw_village(town:Vector2, sprite:Texture2D):
 	oval(town+Vector2(0,32),Vector2(51,16),Color("254d455c"),details)
 	details.draw_texture_rect(sprite,village_bounds(town,sprite),false)
 
+# Dust blooms over the old span, then drifts apart to reveal the new deck.
+func draw_repair_dust():
+	var origin:=pos(tile_numbers.find_key(BRIDGE))
+	for i in 18:
+		var t:=clampf((dust_phase-0.025*(i%6))/0.875,0.0,1.0)
+		var alpha:=smoothstep(0.0,0.18,t)*(1.0-smoothstep(0.36,0.98,t))
+		if alpha<=0: continue
+		var dir:=Vector2.from_angle(i*2.4)
+		var at:=origin+dir*Vector2(22,43)*(0.32+t*1.7)-Vector2(0,28*t*t)
+		var radius:=(13.0+i%5)*smoothstep(0.0,0.22,t)*(1.0+t*0.22)
+		draw_circle(at,radius,Color(0.75,0.54,0.31,alpha*0.76))
+		draw_circle(at-Vector2(1,3),radius*0.93,Color(1.0,0.89,0.68,alpha*0.94))
+		if t>0.4:
+			var spark:=at+dir*13.0
+			var length:=sin((t-0.4)*PI/0.6)*4.0
+			draw_line(spark-Vector2.UP*length,spark+Vector2.UP*length,Color("fff6c5"),1.5,true)
+			draw_line(spark-Vector2.RIGHT*length,spark+Vector2.RIGHT*length,Color("fff6c5"),1.5,true)
+
 func _draw():
 	var view := get_viewport_rect().size.max(Vector2.ONE)
 	draw_set_transform(center,0,Vector2.ONE*scale_board)
@@ -937,10 +1033,10 @@ func _draw():
 			draw_line(pos(hover)-arm,pos(hover)+arm,Color("fff1ce"),5,true)
 	elif hover!=NONE and not route.is_empty() and hover!=route.back():
 		rim(pos(hover),Color("ffffffaa"),2,0.9)
+	if dust_phase>0.0 and dust_phase<1.0: draw_repair_dust()
 	draw_town_names(view)
-	draw_set_transform(center+p*scale_board,0,Vector2.ONE*scale_board*1.28)
-	oval(Vector2(0,9),Vector2(14,5),Color("163e4280"))
 	traveler.paint(self,center+p*scale_board,scale_board*1.28,not route.is_empty(),phase,clock)
+	if revealing: return
 	if numbered:
 		draw_numbers(view)
 	elif hint:

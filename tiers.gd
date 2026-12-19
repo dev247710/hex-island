@@ -20,6 +20,10 @@ static func armory_icon(tier:int,col:int) -> Texture2D:
 	var icon:=AtlasTexture.new()
 	icon.atlas=ARMORY
 	icon.region=Rect2(col*128,(tier-1)*128,128,128)
+	if tier==1 and col==1:
+		# Omit the detached fleck below the copper axe, preserving its original padding.
+		icon.region.size.y=119
+		icon.margin=Rect2(0,0,0,9)
 	icon.filter_clip=true
 	return icon
 
@@ -61,6 +65,10 @@ static func art(tier:int,col:int) -> AtlasTexture:
 	return icon
 
 
+static func armor_material_count(tier:int,piece:int)->int:
+	var counts:=[1,2,2] if tier==1 else [2,4,3]
+	return counts[piece%3]
+
 # Provisional vendor values in gold per item.
 static func sell_price(id:int,roll:int=-1)->int:
 	var tier:=tier_of(id)
@@ -68,7 +76,7 @@ static func sell_price(id:int,roll:int=-1)->int:
 	if key<4: return tier
 	if key<8: return 3*tier
 	var materials:=0
-	if key<17: materials=[2,4,3][(key-8)%3]
+	if key<17: materials=armor_material_count(tier,key-8)
 	else:
 		for n in COSTS[OFFSETS.find(key)].values(): materials+=n
 	var rarity:=preload("res://constellations.gd").grade_of(roll) if roll>=0 else 0

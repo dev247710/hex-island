@@ -27,6 +27,7 @@ const SOURCES := [preload("res://resources/millbrook/oak_tree.png"),preload("res
 const Inventory := preload("res://inventory.gd")
 const Tiers := preload("res://tiers.gd")
 var resource_tier:=1
+var reputation_town:=-1
 var sources:=SOURCES.duplicate()
 
 func reward(spawn:int) -> int:
@@ -52,9 +53,9 @@ var gathering := -1:
 		if gathering>=0 and layer: layer.release(player_id)
 		gathering = value
 		harvest_elapsed = 0.0
-var pickup := Label.new()
-var pickup_icon := TextureRect.new()
-var pickup_time := 0.0
+var gains:Array[Dictionary]=[]
+var collected_icon:Texture2D
+const GAIN_DURATION:=1.55
 var animals := []
 var mob_kind:int
 var mob_level:int
@@ -67,10 +68,12 @@ var kind:String
 var tone:Color
 var seed_id:int
 var scenery_seed := randi()
-const ANIMAL_NAMES := ["Boar","Wolf","Bear","Fox","Madcap","Rotroot","Blight Apple"]
+const ANIMAL_NAMES := ["Boar","Gray Wolf","Bear","Fox","Madcap","Rotroot","Blight Apple",
+	"Brown Wolf","Frost Wolf","Polar Bear","Rock Golem","Woolly Mammoth","Mad Frost Mage","Yeti","Pebblekin","Snow Leopard"]
 # Millbrook garden encounters by stable hex number.
 const GARDEN_MOBS := {136:4,90:4,92:4,196:4,71:4,177:5,115:5,221:5,219:5,114:6,198:6,140:6,94:6}
 const MILLBROOK := 155
+const FROSTPEAK := 3
 const OUTPOSTS := [72,268]
 
 static func hex_distance(a:Vector2i,b:Vector2i) -> int:
@@ -78,24 +81,48 @@ static func hex_distance(a:Vector2i,b:Vector2i) -> int:
 	var dr := a.y-b.y
 	return maxi(absi(dq),maxi(absi(dr),absi(dq+dr)))
 
-static func level_at(map) -> int:
-	var distance := hex_distance(map.current,map.tile_numbers.find_key(MILLBROOK))
+static func level_at(map,at_cell:Vector2i=map.current) -> int:
+	var terrain:String=map.cells[at_cell].to_lower()
+	if terrain in ["s","n"]:
+		var distance_from_town:=hex_distance(at_cell,map.tile_numbers.find_key(FROSTPEAK))
+		return clampi(9+distance_from_town,10,20)
+	var distance := hex_distance(at_cell,map.tile_numbers.find_key(MILLBROOK))
 	# Stable staggered bands fill the levels between successive rings.
-	var level := maxi(1,2*distance-2+int(map.tile_numbers[map.current])%2)
+	var level := maxi(1,2*distance-2+int(map.tile_numbers[at_cell])%2)
 	for id in OUTPOSTS:
-		if hex_distance(map.current,map.tile_numbers.find_key(id))<=1:
+		if hex_distance(at_cell,map.tile_numbers.find_key(id))<=1:
 			level = maxi(10,level)
 	return level
 
-static func species_at(level:int,hex_id:int) -> int:
+static func near_summit(map,at_cell:Vector2i=map.current)->bool:
+	for cell in map.cells:
+		if map.tile_numbers[cell]!=map.FROST_ORB_HEX and map.cells[cell] in ["n","m"] and hex_distance(at_cell,cell)<=1:
+			return true
+	return false
+
+static func species_at(map,level:int,at_cell:Vector2i=map.current) -> int:
+	var terrain:String=map.cells[at_cell].to_lower()
+	var hex_id:int=map.tile_numbers[at_cell]
+	if terrain in ["s","n"]:
+		# The sixteen mages come from the orb. Only their four surrounding zones are playable.
+		if hex_distance(at_cell,map.tile_numbers.find_key(map.FROST_ORB_HEX))==1: return Animal.MAGE
+		if level>=15 and (terrain=="n" or (level>=16 and near_summit(map,at_cell))): return Animal.YETI
+		if level>=16 or (level>=13 and terrain=="n"): return Animal.GOLEM
+		if level>=14: return Animal.MAMMOTH
+		if hex_id in [2,13,24]: return Animal.PEBBLEKIN
+		if hex_id in [1,14,463,471]: return Animal.SNOW_LEOPARD
+		if level>=12: return Animal.POLAR_BEAR
+		return Animal.FROST_WOLF
 	if GARDEN_MOBS.has(hex_id): return GARDEN_MOBS[hex_id]
 	if level<=2: return 3
 	if level<=5: return 0
-	if level<=8: return 1
+	if terrain=="f": return Animal.BROWN_WOLF
+	if level<=8: return Animal.GRAY_WOLF
 	return 2
 
-static func description(level:int,hex_id:int) -> String:
-	return "%s  ·  Level %d"%[ANIMAL_NAMES[species_at(level,hex_id)],level]
+static func description(map) -> String:
+	var level:=level_at(map)
+	return "%s  ·  Level %d"%[ANIMAL_NAMES[species_at(map,level)],level]
 
 var attack := Button.new()
 var result := Label.new()
@@ -128,7 +155,7 @@ func setup(map):
 	if resource_tier>1:
 		for i in 3: sources[i]=Tiers.art(resource_tier,8+i)
 	mob_level = level_at(board)
-	mob_kind = species_at(mob_level,seed_id)
+	mob_kind = species_at(board,mob_level)
 	tone = Color(board.PALETTE[kind])
 
 func _ready():
@@ -139,8 +166,10 @@ func _ready():
 	if not layers: layers=Layers.new()
 	player_id=str(get_instance_id())
 	inventory.status_hud.zone=self
-	layer=layers.join(seed_id,player_id,mob_level)
+	layer=layers.join(seed_id,player_id,mob_level,4 if mob_kind==Animal.MAGE else 0)
 	mob_levels=layer.levels
+	if kind in ["s","n"]:
+		for i in mob_levels.size(): mob_levels[i]=mini(20,mob_levels[i])
 	source_timers=layer.timers
 	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	add_child(field)
@@ -169,24 +198,29 @@ func _ready():
 	result.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	result.hide()
 	add_child(result)
-	pickup.add_theme_stylebox_override("normal",bar_style)
-	pickup.add_theme_font_size_override("font_size",16)
-	pickup.add_theme_color_override("font_color",Color("ffedbc"))
-	pickup.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	pickup.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pickup.size = Vector2(226,40)
-	pickup_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	pickup_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	pickup_icon.position = Vector2(6,3)
-	pickup_icon.size = Vector2(34,34)
-	pickup.add_child(pickup_icon)
-	pickup.hide()
-	add_child(pickup)
 	resized.connect(layout)
 	feet = size*0.5
 	layout()
 
+var skill_notice:=Label.new()
+var notice_time:=0.0
+
+func unlocked(id:int)->bool:
+	return inventory.skills.can_harvest(Tiers.base(resource_tier)+id)
+
+func requirement_text(id:int)->String:
+	return "Level %d %s required"%[inventory.skills.harvest_requirement(resource_tier),ACTIVITIES[id]]
+
 func setup_actions():
+	skill_notice.add_theme_stylebox_override("normal",exit_button.get_theme_stylebox("normal"))
+	skill_notice.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	skill_notice.add_theme_color_override("font_color",Color("ffe5aa"))
+	skill_notice.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	skill_notice.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	skill_notice.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+	skill_notice.z_index=2
+	skill_notice.hide()
+	add_child(skill_notice)
 	for id in 5:
 		var b:=attack if id==4 else Button.new()
 		b.toggle_mode=true
@@ -200,11 +234,18 @@ func setup_actions():
 			b.toggled.connect(toggle_attack)
 		else:
 			switches.append(b)
-			b.button_pressed=id==3 and inventory.skinning_enabled
+			b.button_pressed=id==3 and inventory.skinning_enabled and unlocked(id)
+			if not unlocked(id): b.tooltip_text=requirement_text(id)
 			b.toggled.connect(set_choice.bind(id))
 		add_child(b)
 
 func set_choice(enabled:bool,id:int):
+	if enabled and not unlocked(id):
+		switches[id].set_pressed_no_signal(false)
+		skill_notice.text=requirement_text(id)
+		skill_notice.show()
+		notice_time=3.0
+		return
 	if id==3: inventory.skinning_enabled=enabled
 	if not enabled and gathering>=0 and resource_id(gathering)==id:
 		gathering=-1
@@ -235,7 +276,7 @@ func layout():
 	exit_button.size = Vector2(184,52)
 	exit_button.position = Vector2((size.x-184)/2,size.y-72).round()
 	var pitch:=minf(76,floorf((size.y-100)/5))
-	var top:=maxf(84,roundf((size.y-pitch*5)/2))
+	var top:=maxf(inventory.status_hud.zone_rect(size).end.y+4,roundf((size.y-pitch*5)/2))
 	var order:=[attack,switches[3],switches[2],switches[1],switches[0]]
 	for i in order.size():
 		var b:Button=order[i]
@@ -250,6 +291,9 @@ func layout():
 	badge.add_theme_font_size_override("font_size",clampi(floori(18*(width-16)/inventory.location.serif.get_string_size(badge.text,0,-1,18).x),10,18))
 	badge.size = Vector2(width,40)
 	badge.position = Vector2(maxf(edge,(size.x-badge.size.x)/2),14)
+	skill_notice.add_theme_font_size_override("font_size",13 if size.x<460 else 15)
+	skill_notice.size=Vector2(minf(286,size.x-168),42)
+	skill_notice.position=Vector2((size.x-skill_notice.size.x)/2,size.y-126).round()
 	result.size = Vector2(minf(126,size.x-8),36)
 	reset_battle()
 	badge.visible = not result.visible
@@ -258,7 +302,6 @@ func layout():
 	feet = limit(feet)
 	goal = feet
 	gathering = -1
-	pickup.position = Vector2((size.x-pickup.size.x)/2,size.y-120).round()
 	scatter()
 	animals.clear()
 	# A resize rebuilds the visible population without resetting defeated slots.
@@ -271,7 +314,7 @@ func spawn_mob(index:int):
 	var animal:=Animal.new()
 	animal.level=mob_levels[index]
 	animal.spawn_key=layer.mob_ids[index]
-	animal.hud.assign([action_area,inventory.status_hud.zone_rect(size),badge.get_rect(),inventory.skills.button.get_rect().merge(inventory.button.get_rect())])
+	animal.hud.assign([action_area,inventory.status_hud.zone_rect(size),badge.get_rect(),inventory.quests.shortcut.get_rect().merge(inventory.button.get_rect())])
 	if not animal.spawn(mob_kind,size,unit,props,animals,feet):
 		layer.mob_timers[index]=randf_range(0.3,1.2)
 		return
@@ -295,8 +338,17 @@ func _unhandled_input(event):
 
 func leave():
 	if returning: return
+	start_exit(false)
+
+func start_exit(defeat:bool):
+	if inventory.travel_fade.visible: return
+	process_mode=Node.PROCESS_MODE_DISABLED
+	inventory.fade_travel(finish_exit.bind(defeat))
+
+func finish_exit(defeat:bool):
 	hide()
-	leaving.emit()
+	if defeat: defeated.emit()
+	else: leaving.emit()
 	queue_free()
 
 func toggle_attack(enabled:bool):
@@ -352,6 +404,7 @@ func begin_battle():
 
 func advance_battle(delta:float):
 	if feet!=goal: return
+	if enemy_hp>0: hero_hp=fight.recover(hero_hp,delta)
 	facing = feet.direction_to(target.feet)
 	target.health_fraction = move_toward(target.health_fraction,float(enemy_hp)/fight.enemy_health,delta*1.25)
 	hero_bar = move_toward(hero_bar,float(hero_hp)/fight.health,delta*1.25)
@@ -387,13 +440,18 @@ func resolve_encounter(won:bool):
 	if won and not layer.complete(target.spawn_key,player_id): return
 	if not won: layer.release(player_id)
 	returning=not won
-	inventory.skills.earn(inventory.skills.encounter_xp(target.level,won),"Victory" if won else "Defeat")
+	var points:=inventory.skills.encounter_xp(target.level,won)
+	if won and points>0 and reputation_town>=0:
+		# Store the award in the same player save as the combat XP.
+		var town=inventory.location
+		town.discoveries.set_value("reputation",str(reputation_town),town.reputation(reputation_town)+1)
+	inventory.skills.earn(points,"Victory" if won else "Defeat")
 	battling = false
 	goal = feet
 	if won:
 		layer.mob_timers[layer.mob_ids.find(target.spawn_key)]=randf_range(RESPAWN_MIN,RESPAWN_MAX)
 		animals.erase(target)
-		if switches[3].button_pressed and target.kind in [0,1,2,3]: collect(Tiers.base(resource_tier)+3)
+		if switches[3].button_pressed and target.skinnable(): collect(Tiers.base(resource_tier)+3)
 	result.text = ("Success" if won else "Defeat")
 	result.add_theme_color_override("font_color",Color("bdffa6" if won else "ffa494"))
 	badge.hide()
@@ -415,7 +473,7 @@ func find_source_position(id:int,width:float) -> Vector2:
 		var area := Rect2(p-Vector2.ONE*pad,Vector2.ONE*pad*2)
 		if area.intersects(inventory.status_hud.zone_rect(size)) or area.intersects(action_area): continue
 		if area.intersects(inventory.button.get_rect().grow(4)): continue
-		if area.intersects(inventory.skills.button.get_rect().grow(4)): continue
+		if area.intersects(inventory.quests.shortcut.get_rect().grow(4)): continue
 		if area.intersects(inventory.profile.button.get_rect().grow(4)): continue
 		if area.intersects(Rect2(feet-Vector2(28,92)*unit,Vector2(56,100)*unit)): continue
 		var free := true
@@ -464,34 +522,67 @@ func choose_source():
 		target = null
 
 func collect(id:int):
-	var item:String = inventory.NAMES[id]
+	if not inventory.skills.can_harvest(id): return
 	if inventory.give(id):
+		collected_icon=inventory.item_icon(id)
 		inventory.skills.harvested(id)
+		collected_icon=null
 		inventory.quests.record_harvest(id)
-		pickup.text = "          +1 %s   ·   %d"%[item,inventory.total(id)]
 	else:
-		pickup.text = "          Inventory full"
-	pickup_icon.texture = inventory.item_icon(id)
-	pickup_time = 1.65
-	pickup.modulate.a = 1.0
-	pickup.show()
+		float_gain("Inventory full",null,Color("ffae91"),battling or target!=null)
+
+func float_xp(points:float,source:String):
+	var skin:=source=="Skinning"
+	var icon:Texture2D=collected_icon if skin or source=="Gathering" else null
+	float_gain("+%s XP"%str(points),icon,Color("ffdf88"),skin or source in ["Victory","Defeat"])
+
+func float_gain(text:String,icon:Texture2D,tint:Color,combat:bool):
+	var lift:=52.0 if combat else 0.0
+	for gain in gains:
+		if gain.age<0.65: gain.lift+=38
+	gains.append({"text":text,"icon":icon,"color":tint,"anchor":feet-Vector2(0,93*unit+18),"age":0.0,"lift":lift})
+	actor.queue_redraw()
+
+func draw_gain(gain:Dictionary):
+	var t:float=gain.age/GAIN_DURATION
+	var opacity:=clampf((1.0-t)*3.6,0,1)
+	var font:=ThemeDB.fallback_font
+	var px:=clampi(roundi(18*unit),16,22)
+	var extent:=float(px*2) if gain.icon else 0.0
+	var offset:=extent+8 if gain.icon else 0.0
+	var w:=font.get_string_size(gain.text,0,-1,px).x+offset
+	var pos:Vector2=gain.anchor-Vector2(w/2,52*t)
+	pos.x=clampf(pos.x,6,size.x-w-6)
+	var ceiling:=maxf(23,inventory.status_hud.zone_rect(size).end.y+20 if pos.x<inventory.status_hud.size.x+12 else badge.get_rect().end.y+20)
+	if gain.anchor.y<ceiling+26+gain.lift:
+		var x:float=gain.anchor.x
+		pos.x=clampf(x+35*unit if x<size.x/2 else x-35*unit-w,6,size.x-w-6)
+		pos.y=maxf(ceiling+52,gain.anchor.y+58)-52*t
+	else: pos.y=maxf(ceiling,pos.y-gain.lift)
+	pos=pos.round()
+	if gain.icon:
+		var rect:=Rect2(pos-Vector2(0,extent/2),Vector2.ONE*extent)
+		actor.draw_texture_rect(gain.icon,Rect2(rect.position+Vector2(1,2),rect.size),false,Color(0,0,0,0.55*opacity))
+		actor.draw_texture_rect(gain.icon,rect,false,Color(Color.WHITE,opacity))
+	pos+=Vector2(offset,roundf(px*0.36))
+	actor.draw_string_outline(font,pos,gain.text,0,-1,px,5,Color(Color("211829"),opacity))
+	actor.draw_string(font,pos,gain.text,0,-1,px,Color(gain.color,opacity))
 
 func _process(delta):
+	if notice_time>0:
+		notice_time=maxf(0,notice_time-delta)
+		if notice_time==0: skill_notice.hide()
+	if not gains.is_empty():
+		for gain in gains: gain.age+=delta
+		while not gains.is_empty() and gains[0].age>=GAIN_DURATION: gains.pop_front()
+		actor.queue_redraw()
 	if returning and not battling:
 		pause=maxf(0,pause-delta)
 		position_result()
-		if pause==0:
-			hide()
-			defeated.emit()
-			queue_free()
+		if pause==0: start_exit(true)
 		return
 	advance_sources(delta)
 	advance_mobs(delta)
-	if pickup_time>0:
-		pickup_time = maxf(0,pickup_time-delta)
-		pickup.position.y = size.y-120-12*minf(1,(1.65-pickup_time)*2)
-		pickup.modulate.a = minf(1,pickup_time*4)
-		pickup.visible = pickup_time>0
 	clock += delta
 	for hit in hits: hit.age += delta
 	while not hits.is_empty() and hits[0].age>=1.05: hits.pop_front()
@@ -535,6 +626,7 @@ func _process(delta):
 	if gathering>=0 and harvest_elapsed>=HARVEST_SECONDS:
 		for prop in props:
 			if prop[2]==-1-gathering:
+				if not unlocked(resource_id(gathering)): break
 				var available := inventory.destination(reward(gathering))>=0
 				if available and not layer.complete("node_"+str(gathering),player_id): break
 				collect(reward(gathering))
@@ -551,12 +643,11 @@ func draw_actor():
 		actor.draw_arc(goal,10*unit,0,TAU,32,Color("fff1bd"),2,true)
 	animals.sort_custom(func(a,b): return a.feet.y<b.feet.y)
 	for animal in animals:
-		if animal.feet.y<=feet.y: animal.paint(actor,board)
-	board.oval(feet,Vector2(31,9)*unit,Color("241c3890"),actor)
+		if animal.feet.y<=feet.y: animal.paint(actor)
 	board.traveler.paint(actor,feet-Vector2(0,17)*unit,1.75*unit,feet!=goal,phase,clock,facing)
 	actor.draw_set_transform(Vector2.ZERO)
 	for animal in animals:
-		if animal.feet.y>feet.y: animal.paint(actor,board)
+		if animal.feet.y>feet.y: animal.paint(actor)
 
 	for animal in animals:
 		draw_health(animal)
@@ -566,6 +657,7 @@ func draw_actor():
 		actor.draw_style_box(bar_style,Rect2(p-Vector2(29,7),Vector2(58,14)))
 		actor.draw_rect(Rect2(p-Vector2(25,3),Vector2(50*hero_bar,6)),Color("65dfff"))
 	for hit in hits: draw_hit(hit)
+	for gain in gains: draw_gain(gain)
 	if gathering>=0 and feet==goal:
 		draw_harvest_progress()
 
@@ -633,7 +725,7 @@ func draw_health(animal:Animal):
 	var digits := ceilf(font.get_string_size(label,HORIZONTAL_ALIGNMENT_LEFT,-1,px).x)
 	var length := roundf(40*scale_ui)
 	var bar_size := Vector2(length+digits+15,roundf(19*scale_ui))
-	var height:float = Animal.WIDTH[animal.kind]*(0.90 if animal.kind>=4 else 0.62)*unit
+	var height:float = animal.body_height()
 	var pos := animal.feet-Vector2(bar_size.x/2,height+bar_size.y+3)
 	pos.x = clampf(pos.x,3,size.x-bar_size.x-3)
 	pos = pos.round()

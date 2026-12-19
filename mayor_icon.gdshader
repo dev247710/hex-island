@@ -1,8 +1,9 @@
 shader_type canvas_item;
 
 // The icon uses the open-eyed portrait from the welcome animation.
+uniform vec2 origin = vec2(115.0, 0.0);
 void fragment() {
-	vec2 p = (UV / TEXTURE_PIXEL_SIZE - vec2(115.0, 0.0)) / 450.0 - 0.5;
+	vec2 p = (UV / TEXTURE_PIXEL_SIZE - origin) / 450.0 - 0.5;
 	float radius = length(p);
 	float edge = fwidth(radius);
 	vec3 brass = mix(vec3(0.70, 0.39, 0.12), vec3(1.0, 0.88, 0.55), 0.5 - p.y);
